@@ -1,0 +1,354 @@
+"""The render loop: each device's own effect -> per-device tuning -> device.
+
+Every device has an *assignment* (cfg["assign"][key]): which effect it shows, that effect's settings,
+its brightness and which Quick Mode it came from. Devices are independent, so the strip can run Cinema
+while the keyboards run Rest. "Linked" in the UI simply applies the same choice to all of them.
+"""
+from __future__ import annotations
+
+import copy
+import logging
+import threading
+import time
+from dataclasses import dataclass
+
+import numpy as np
+
+from . import config as cfgmod
+from .audio import AudioAnalyzer
+from .devices import Device, discover
+from .devices.serial_strip import CORNERS, DIRECTIONS, MAX_PER_SIDE, SerialStrip, clean_layout
+from .effects import BY_NAME, SCREENS, SHARED_CAPTURE, Effect, Geo, Param
+from .screen import ScreenSampler
+
+SCREEN_SYNC = "Screen Sync"
+DEFAULT_TUNING = {"gamma": 1.0, "r": 1.0, "g": 1.0, "b": 1.0, "brightness": 1.0, "warmth": 0.0}
+# LED strips render "white" cold/bluish; start them slightly warm.
+KIND_TUNING = {"LED Strip": {"warmth": 0.5}}
+
+TUNING_PARAMS = [
+    Param("brightness", "Device brightness", "float", 1.0, 0.0, 1.0, 0.01,
+          help="Brightness of this device only, on top of everything else. Use it to balance "
+               "a very bright strip against dimmer keyboards."),
+    Param("warmth", "Warmth (white balance)", "float", 0.0, -1.0, 1.0, 0.05,
+          help="Makes white look warmer (positive, more yellow like a bulb) or colder (negative, more blue).\n"
+               "LED strips usually show white as bluish/lavender; +0.3 to +0.5 makes it look neutral. "
+               "Adjust while 'Show white on this device' is on, until white on the wall looks white."),
+    Param("r", "Red level", "float", 1.0, 0.0, 1.0, 0.01,
+          help="Fine-tune how strong red is on this device (1 = full). Lower it if everything looks too red/pink."),
+    Param("g", "Green level", "float", 1.0, 0.0, 1.0, 0.01,
+          help="Fine-tune how strong green is on this device (1 = full). Lower it if whites look greenish."),
+    Param("b", "Blue level", "float", 1.0, 0.0, 1.0, 0.01,
+          help="Fine-tune how strong blue is on this device (1 = full). Lower it if whites look blue/purple."),
+    Param("gamma", "Gamma (contrast)", "float", 1.0, 0.5, 2.5, 0.05,
+          help="How dark tones are shown. LEDs make dark colors look too bright and washed out; a gamma above 1 "
+               "(1.2-1.8) keeps dark colors richer. 1 = no change."),
+]
+
+_COUNT = ("How many LEDs are on this side of your monitor, seen from the front. Count an LED on a corner for only one "
+          "side. 0 = no LEDs there.")
+LAYOUT_PARAMS = [
+    Param("left", "LEDs on the left", "int", 17, 0, MAX_PER_SIDE, 1, help=_COUNT),
+    Param("top", "LEDs on the top", "int", 30, 0, MAX_PER_SIDE, 1, help=_COUNT),
+    Param("right", "LEDs on the right", "int", 18, 0, MAX_PER_SIDE, 1, help=_COUNT),
+    Param("bottom", "LEDs on the bottom", "int", 0, 0, MAX_PER_SIDE, 1, help=_COUNT),
+    Param("start", "First LED is at", "choice", CORNERS[0], choices=CORNERS,
+          help="The corner where the strip begins, seen from the front: usually where its cable is. "
+               "The first LED is white in the test picture."),
+    Param("direction", "Strip runs", "choice", DIRECTIONS[0], choices=DIRECTIONS,
+          help="Which way the strip goes from the first LED, seen from the front. Clockwise = up the left side, "
+               "along the top, down the right side."),
+]
+SIDE_COLORS = {"left": (1, 0, 0), "top": (0, 1, 0), "right": (0, 0, 1), "bottom": (1, 0.75, 0)}
+
+
+@dataclass
+class Ctx:
+    t: float
+    dt: float
+    screen: ScreenSampler
+    audio: AudioAnalyzer
+    capture_owner: str | None = None    # the device whose settings drive the shared screen capture
+
+
+class Engine:
+    STATE_KEYS = ("power", "brightness", "assign", "linked", "effect_values", "screen")
+
+    def __init__(self) -> None:
+        self.cfg = cfgmod.load()
+        if not self.cfg.get("screen") or self.cfg["screen"] not in [s[2] for s in SCREENS]:
+            self.cfg["screen"] = SCREENS[0][2]
+        self.screen = ScreenSampler()
+        self.audio = AudioAnalyzer()
+        self.devices: list[Device] = []
+        self.problems: list[str] = []
+        self.geo: dict[str, Geo] = {}
+        self.dev_effects: dict[str, Effect] = {}     # device key -> its live effect instance
+        self.last_colors: dict[str, np.ndarray] = {}
+        self.render_fps = 0.0
+        self._running = False
+        self._thread: threading.Thread | None = None
+        self._lock = threading.RLock()
+        self._acquired: set[str] = set()
+        self.test_white: set[str] = set()            # devices showing plain white for white-balance tuning
+        self.test_layout: set[str] = set()           # strips showing one color per side for the LED layout
+        self.auto_off_reasons: set[str] = set()      # "lock" / "sleep" / "monitor": lights off by automation
+
+    # ------------------------------------------------------------ devices --
+    def scan(self) -> None:
+        with self._lock:
+            for d in self.devices:
+                d.stop(blackout=False)
+            self.devices, self.problems = discover(self.cfg)
+            for d in self.devices:
+                try:
+                    d.start()
+                except Exception as e:
+                    d.last_error = f"Could not open: {e}"
+            log = logging.getLogger("ulukun.engine")
+            for d in self.devices:
+                log.info("device: %s (%s)%s", d.info.name, d.info.location,
+                         f" {d.last_error}" if d.last_error else "")
+            for prob in self.problems:
+                log.warning(prob)
+            self.geo = {d.info.key: self._make_geo(d) for d in self.devices}
+            for d in self.devices:
+                self.assignment(d.info.key)
+            self.save()
+
+    @staticmethod
+    def _make_geo(d: Device) -> Geo:
+        n = len(d.leds)
+        xy = np.array([[l.x, l.y] for l in d.leds], np.float32)
+        u = (np.arange(n, dtype=np.float32) + 0.5) / max(1, n)
+        return Geo(xy=xy, u=u, leds=d.leds, key=d.info.key)
+
+    def device(self, key: str) -> Device | None:
+        return next((d for d in self.devices if d.info.key == key), None)
+
+    def keys(self) -> list[str]:
+        return [d.info.key for d in self.devices]
+
+    def device_enabled(self, key: str) -> bool:
+        return self.cfg["device_enabled"].get(key, True)
+
+    def tuning(self, key: str) -> dict:
+        d = self.device(key)
+        kind = d.info.kind if d else ""
+        return {**DEFAULT_TUNING, **KIND_TUNING.get(kind, {}), **self.cfg["device_tuning"].get(key, {})}
+
+    def set_tuning(self, key: str, name: str, value) -> None:
+        self.cfg["device_tuning"].setdefault(key, {})[name] = value
+
+    # ---------------------------------------------------------- LED layout --
+    def strips_without_layout(self) -> list[str]:
+        """Strips whose LED counts were never set: they run on a guess."""
+        return [d.info.key for d in self.devices
+                if isinstance(d, SerialStrip) and d.serial_no not in self.cfg["strip_layouts"]]
+
+    def set_strip_layout(self, key: str, **changes) -> dict:
+        """Change (or just confirm) where the LEDs of a strip are. Returns the layout now in use."""
+        d = self.device(key)
+        with self._lock:
+            d.set_layout(clean_layout({**d.layout, **changes}))
+            self.geo[key] = self._make_geo(d)
+            self.cfg["strip_layouts"][d.serial_no] = dict(d.layout)
+        self.save()
+        return d.layout
+
+    # -------------------------------------------------------- assignments --
+    def assignment(self, key: str) -> dict:
+        a = self.cfg["assign"].get(key)
+        if a is None:
+            other = next(iter(self.cfg["assign"].values()), None)
+            a = copy.deepcopy(other) if (other and self.cfg.get("linked", True)) else \
+                {"effect": SCREEN_SYNC, "values": {}, "brightness": 1.0, "mode": None}
+            self.cfg["assign"][key] = a
+        return a
+
+    def effect_name_for(self, key: str) -> str:
+        return self.assignment(key)["effect"]
+
+    def mode_for(self, key: str) -> str | None:
+        return self.assignment(key).get("mode")
+
+    def device_effect(self, key: str) -> Effect:
+        a = self.assignment(key)
+        inst = self.dev_effects.get(key)
+        if inst is None or inst.name != a["effect"]:
+            cls = BY_NAME.get(a["effect"]) or BY_NAME["Solid Color"]
+            inst = cls(a.get("values"))
+            if "screen" in inst.v:
+                inst.v["screen"] = self.cfg["screen"]
+                inst.v.update(self._shared_capture())
+            self.dev_effects[key] = inst
+        return inst
+
+    def _shared_capture(self) -> dict:
+        """The black-bar settings last chosen by the user. Like the screen choice they belong to the one
+        screen capture, not to a device or mode, so picking a mode doesn't reset them."""
+        chosen = self.cfg["effect_values"].get(SCREEN_SYNC, {})
+        return {p.key: chosen.get(p.key, p.default) for p in BY_NAME[SCREEN_SYNC].params if p.key in SHARED_CAPTURE}
+
+    def assign(self, key: str, effect: str, values: dict | None = None, brightness: float = 1.0,
+               mode: str | None = None, fresh: bool = False) -> None:
+        """Make device `key` show `effect` with these settings (missing settings = effect defaults).
+
+        fresh=True starts the effect over (the user picked it again); otherwise a running effect of the
+        same kind just takes the new settings and keeps going (slider moves)."""
+        with self._lock:
+            vals = {k: v for k, v in (values or {}).items() if k != "screen"}
+            if effect == SCREEN_SYNC:
+                vals.update(self._shared_capture())
+            self.cfg["assign"][key] = {"effect": effect, "values": vals, "brightness": float(brightness),
+                                       "mode": mode}
+            inst = self.dev_effects.get(key)
+            if inst is not None and inst.name == effect and not fresh:   # same effect: update in place
+                for p in inst.params:
+                    if p.key != "screen":
+                        inst.v[p.key] = vals.get(p.key, p.default)
+            else:
+                self.dev_effects.pop(key, None)
+
+    def set_device_param(self, key: str, pname: str, value) -> None:
+        with self._lock:
+            if pname == "screen":                            # one capture for everyone
+                self.cfg["screen"] = value
+                for inst in self.dev_effects.values():
+                    if "screen" in inst.v:
+                        inst.v["screen"] = value
+                return
+            a = self.assignment(key)
+            keys = [key]
+            if pname in SHARED_CAPTURE and a["effect"] == SCREEN_SYNC:    # one capture: same value everywhere
+                keys = [k for k in self.cfg["assign"] if self.cfg["assign"][k].get("effect") == SCREEN_SYNC]
+            for k in keys:
+                self.assignment(k)["values"][pname] = value
+                inst = self.dev_effects.get(k)
+                if inst is not None and pname in inst.v:
+                    inst.v[pname] = value
+            self.device_effect(key).v[pname] = value
+            self.cfg["effect_values"].setdefault(a["effect"], {})[pname] = value   # remembered for next time
+
+    def set_device_brightness(self, key: str, b: float) -> None:
+        self.assignment(key)["brightness"] = float(b)
+
+    def _sync_sources(self, active: set[str]) -> None:
+        """Start/stop screen & audio capture depending on which effects are visible."""
+        want = set()
+        for n in active:
+            cls = BY_NAME.get(n)
+            if cls and cls.uses_screen:
+                want.add("screen")
+            if cls and cls.uses_audio:
+                want.add("audio")
+        for src in want - self._acquired:
+            (self.screen if src == "screen" else self.audio).acquire()
+        for src in self._acquired - want:
+            (self.screen if src == "screen" else self.audio).release()
+        self._acquired = want
+
+    # -------------------------------------------------------------- state --
+    def snapshot_state(self) -> dict:
+        with self._lock:
+            return copy.deepcopy({k: self.cfg.get(k) for k in self.STATE_KEYS})
+
+    def restore_state(self, snap: dict) -> None:
+        with self._lock:
+            for k, v in snap.items():
+                self.cfg[k] = copy.deepcopy(v)
+            self.dev_effects.clear()          # rebuilt from the restored assignments
+        self.save()
+
+    def blackout_now(self) -> None:
+        """Send black to every device right away (before the PC sleeps)."""
+        for d in self.devices:
+            try:
+                d._write(np.zeros((len(d.leds), 3), np.uint8))
+            except Exception:
+                pass
+
+    # --------------------------------------------------------------- loop --
+    def start(self) -> None:
+        self._running = True
+        self._thread = threading.Thread(target=self._loop, name="engine", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._running = False
+        if self._thread:
+            self._thread.join(2)
+        self._sync_sources(set())
+        for d in self.devices:
+            d.stop(blackout=True)
+        self.save()
+
+    def save(self) -> None:
+        try:
+            cfgmod.save(self.cfg)
+        except OSError:
+            pass
+
+    def _loop(self) -> None:
+        t0 = last = time.perf_counter()
+        frames, t_count = 0, t0
+        while self._running:
+            now = time.perf_counter()
+            dt, last = min(0.1, now - last), now
+            try:
+                self.render_once(now - t0, dt)
+            except Exception as e:                # keep the lights running; log each new problem once
+                if str(e) != getattr(self, "_loop_error", None):
+                    logging.getLogger("ulukun.engine").exception("Render loop error")
+                self._loop_error = str(e)
+            frames += 1
+            if now - t_count >= 1.0:
+                self.render_fps, frames, t_count = frames / (now - t_count), 0, now
+            spare = 1.0 / self.cfg["fps"] - (time.perf_counter() - now)
+            if spare > 0:
+                time.sleep(spare)
+
+    def render_once(self, t: float, dt: float) -> None:
+        """Compute one frame for every device and send it."""
+        ctx = Ctx(t=t, dt=dt, screen=self.screen, audio=self.audio)
+        with self._lock:
+            power = self.cfg["power"] and not self.auto_off_reasons
+            shown = [d for d in self.devices if power and self.device_enabled(d.info.key)]
+            self._sync_sources({self.effect_name_for(d.info.key) for d in shown})
+            # the LED strip (else the first device) that shows screen sync decides the capture settings
+            owners = [d.info.key for d in sorted(shown, key=lambda d: d.info.kind != "LED Strip")
+                      if self.effect_name_for(d.info.key) == SCREEN_SYNC]
+            ctx.capture_owner = owners[0] if owners else None
+            for d in self.devices:
+                key = d.info.key
+                if key in self.test_white:
+                    out = np.ones((len(d.leds), 3), np.float32)
+                elif key in self.test_layout:
+                    out = np.array([SIDE_COLORS.get(led.side, (1, 1, 1)) for led in d.leds], np.float32)
+                    out[0] = 1
+                elif d not in shown:
+                    out = np.zeros((len(d.leds), 3), np.float32)
+                else:
+                    try:
+                        out = self.device_effect(key).render(ctx, self.geo[key])
+                    except Exception as e:
+                        msg = f"Effect error: {e}"
+                        if d.last_error != msg:          # log each new problem once, not every frame
+                            logging.getLogger("ulukun.engine").exception("%s on %s", msg, key)
+                        d.last_error = msg
+                        out = np.zeros((len(d.leds), 3), np.float32)
+                self.last_colors[key] = out
+                d.write(self._finish(key, out, key in self.test_white or key in self.test_layout))
+
+    def _finish(self, key: str, rgb: np.ndarray, white_test: bool = False) -> np.ndarray:
+        tn = self.tuning(key)
+        c = np.clip(np.asarray(rgb, np.float32), 0, 1)
+        if tn["gamma"] != 1.0:
+            c = c ** tn["gamma"]
+        w = tn["warmth"]
+        warm = (np.array([1.0, 1 - 0.12 * w, 1 - 0.45 * w], np.float32) if w >= 0
+                else np.array([1 + 0.45 * w, 1 + 0.12 * w, 1.0], np.float32))
+        mine = 1.0 if white_test else self.assignment(key).get("brightness", 1.0)
+        c = c * np.array([tn["r"], tn["g"], tn["b"]], np.float32) * warm * (
+            self.cfg["brightness"] * tn["brightness"] * mine)
+        return np.clip(c * 255 + 0.5, 0, 255).astype(np.uint8)

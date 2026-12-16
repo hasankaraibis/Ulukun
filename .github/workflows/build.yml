@@ -1,0 +1,46 @@
+# Every push: run the tests and build the installer. A version tag (v0.4.0): also prepare a draft release.
+name: Build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write          # only used to create the draft release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - name: Tests
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          foreach ($t in "effects", "devices", "ui") {
+            python "tests/test_$t.py"
+            if ($LASTEXITCODE -ne 0) { throw "test_$t failed" }
+          }
+      - name: Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Installer
+        run: powershell -ExecutionPolicy Bypass -File build/build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ulukun-Setup
+          path: dist/*.exe
+      - name: Draft release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" (Get-Item dist/*.exe).FullName --draft --prerelease --generate-notes

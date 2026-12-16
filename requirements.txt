@@ -1,0 +1,7 @@
+PySide6_Essentials==6.12.1
+numpy==2.5.5
+pyserial==3.5
+hidapi==0.16.0
+dxcam==0.3.0
+opencv-python-headless==5.1.0.95
+PyAudioWPatch==0.2.12.9
