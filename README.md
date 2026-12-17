@@ -36,7 +36,7 @@ monitor, your RGB keyboards and the lamps around your room: over USB, Wi-Fi or B
 | Laptop keyboards with an **ITE 8291** light controller, revision 2, 4 zones (USB `048D:CE00`) | one laptop |
 
 **Click "Add a light"** for everything else. Ulukun searches your home network, Bluetooth and USB, connects the light and
-asks where it stands.
+asks where it stands. Here is the [step-by-step manual with pictures](docs/add-a-light.md).
 
 > **New in 0.7.0, and not tried with real lights yet.** These drivers follow the makers' public descriptions and pass
 > tests against simulated lights, but I don't own these lamps. If you have one, please open an issue and tell how it went.
@@ -100,7 +100,8 @@ shows a test picture while you do it.
 
 ![Strip setup with a test picture](docs/strip-setup.png)
 
-For lamps, click **Add a light**.
+For lamps, click **Add a light**. [How to add a light](docs/add-a-light.md) shows every step for Wi-Fi and Bluetooth, with
+pictures.
 
 ![Adding a light](docs/add-light.png)
 

@@ -11,8 +11,9 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from PySide6.QtGui import QIcon  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import QPoint, QRect, QRectF, Qt  # noqa: E402
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen  # noqa: E402
+from PySide6.QtWidgets import QApplication, QPushButton, QToolButton  # noqa: E402
 
 from ulukun import config, hotkeys  # noqa: E402
 from ulukun.audio import BANDS  # noqa: E402
@@ -22,7 +23,7 @@ from ulukun.devices.ite8291 import FourZoneKeyboard  # noqa: E402
 from ulukun.devices import place  # noqa: E402
 from ulukun.devices.family import Found, open_light  # noqa: E402
 from ulukun.devices.serial_strip import DEFAULT_LAYOUT, SerialStrip  # noqa: E402
-from ulukun.ui import add_light  # noqa: E402
+from ulukun.ui import add_light, theme  # noqa: E402
 
 config.PATH = Path(tempfile.mkdtemp()) / "config.json"
 hotkeys.register = lambda hwnd, active: []
@@ -46,18 +47,33 @@ def lamp(n: str, name: str, count: int = 1) -> dict:
             "points": 5 if count > 1 else 0, "color": True, "kind": "Lamp"}
 
 
+def found(type_: str, name: str, where: str, **more) -> Found:
+    entry = {"type": type_, "id": f"{type_}:{name}", "name": name, "address": "", "language": "elk"}
+    return Found(type_, entry["id"], name, where, entry, **more)
+
+
+def frame(what, button: QPushButton, crop: QRect | None = None):
+    """A picture of a window with an orange frame around one button."""
+    pix = what.grab()
+    r = QRectF(QRect(button.mapTo(what, QPoint(0, 0)), button.size())).adjusted(-6, -6, 6, 6)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(QPen(QColor("#ff9a1f"), 3))
+    p.setBrush(Qt.NoBrush)
+    p.drawRoundedRect(r, 11, 11)
+    p.end()
+    return pix.copy(crop) if crop else pix
+
+
 class PretendFinder:
     """Takes the place of the real search."""
 
     problems, running, progress = [], True, 0.7
 
     def __init__(self) -> None:
-        def light(type_: str, name: str, where: str, **more) -> Found:
-            entry = {"type": type_, "id": f"{type_}:{name}", "name": name, "address": "", "language": "elk"}
-            return Found(type_, entry["id"], name, where, entry, **more)
-        self.hits = [light("wled", "Shelf", "Wi-Fi 192.168.1.31", note="144 LEDs"), light("hue", "Philips Hue Bridge", "network 192.168.1.20", step="bridge"),
-                     light("nanoleaf", "Shapes 4F2A", "Wi-Fi 192.168.1.44", step="hold"), light("govee", "Govee H618A", "Wi-Fi 192.168.1.52"),
-                     light("bluetooth", "ELK-BLEDOM", "Bluetooth", strength=-52)]
+        self.hits = [found("wled", "Shelf", "Wi-Fi 192.168.1.31", note="144 LEDs"), found("hue", "Philips Hue Bridge", "network 192.168.1.20", step="bridge"),
+                     found("nanoleaf", "Shapes 4F2A", "Wi-Fi 192.168.1.44", step="hold"), found("govee", "Govee H618A", "Wi-Fi 192.168.1.52"),
+                     found("bluetooth", "ELK-BLEDOM", "Bluetooth", strength=-52)]
 
     def start(self) -> "PretendFinder":
         return self
@@ -67,6 +83,62 @@ class PretendFinder:
     def news(self) -> list[Found]:
         out, self.hits = self.hits, []
         return out
+
+
+def manual_pictures(w, eng, shot) -> None:
+    """The pictures of docs/add-a-light.md. The steps are only shown: nothing is searched, connected or sent."""
+    def save(name: str, pix) -> None:
+        pix.save(str(ROOT / "docs" / f"{name}.png"))
+        print("docs/" + name + ".png")
+
+    def button(parent, text: str) -> QPushButton:
+        return next(b for b in parent.findChildren(QPushButton) if b.text() == text and b.isVisibleTo(parent))
+
+    add_light.AddLight._wait_for_button = lambda *a: None
+    w.set_view("Basic")
+    w.apply_mode("cinema")
+    shot("manual-open")
+    save("manual-open", frame(w, button(w.home, "Add a light")))
+    w.set_view("Advanced")
+    w.go(2)
+    QApplication.processEvents()
+    card = next(c for c in w.devices.cards if c.dev.info.key == "hue:1:b")
+    card.state.setText("● connected")
+    card.state.setStyleSheet(f"color:{theme.OK}")
+    save("manual-later", frame(card, card.findChild(QToolButton, "info")))
+
+    w.add_light()
+    d = w.add_window
+    d.setWindowOpacity(0)
+    d.resize(680, 430)
+    d.timer.stop()
+    d.show_step(found("hue", "Philips Hue Bridge", "", step="bridge"))
+    shot("manual-bridge", d)
+    rows = [found("hue", n, where, note=note) for n, where, note in
+            (("Floor lamp", "Living room", "5 colors at once"), ("Light bar left", "Living room", ""), ("Light bar right", "Living room", ""),
+             ("Ceiling lamp", "Kitchen", ""))]
+    d._choose(HUB, rows)
+    for c, f in d.checks[:3]:
+        c.setChecked(True)
+    shot("manual-choose", d)
+    d.show_places([f"hue:1:{n}" for n in "abc"])
+    shot("manual-place", d)
+    d.hits = {}
+    d._empty(d.rows)
+    d.rows.addStretch(1)
+    d.finder.hits = [found("bluetooth", "Hue Play", "Bluetooth", step="pair", strength=-45), found("bluetooth", "ELK-BLEDOM", "Bluetooth", strength=-52),
+                     found("bluetooth", "LED-4C21", "Bluetooth", step="try", note="unknown kind", strength=-60), found("bluetooth", "Far one", "Bluetooth", strength=-91)]
+    d.finder.running = False
+    d.show_search()
+    d._searching = True
+    d._tick()
+    shot("manual-bluetooth", d)
+    d.show_step(found("bluetooth", "Hue Play", "Bluetooth", step="pair"))
+    shot("manual-pair", d)
+    d.resize(680, 620)
+    d.show_manual()
+    shot("manual-not-found", d)
+    d.close()
 
 
 def main() -> None:
@@ -122,6 +194,7 @@ def main() -> None:
     w.add_window._tick()
     shot("add-light", w.add_window)
     w.add_window.close()
+    manual_pictures(w, eng, shot)
     if "--all" in sys.argv:                     # more views, for checking the layout
         w.go(4)
         shot("x-settings")
