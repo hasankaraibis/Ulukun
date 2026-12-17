@@ -11,13 +11,14 @@ import inspect
 import json
 import logging
 import subprocess
+import time
 from datetime import datetime
 
 from PySide6.QtCore import QObject, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtNetwork import QLocalServer
 
-from . import __version__, autostart, hotkeys, modes
+from . import __version__, autostart, claude, hotkeys, modes
 from .devices.serial_strip import SerialStrip
 from .effects import BY_NAME, EFFECTS, Param, help_for
 from .engine import LAYOUT_PARAMS, TUNING_PARAMS
@@ -27,6 +28,7 @@ from .ui.theme import ACCENTS
 log = logging.getLogger("ulukun.control")
 
 MAX_REQUEST = 64 * 1024
+WAIT_DAYS = 7
 TEST_MINUTES = 10              # a test picture nobody ended goes away by itself
 OFF = ("The user hasn't allowed this yet. In Ulukun they can open Advanced > Settings > 'Claude and other AI apps' and "
        "switch on 'Let AI apps control Ulukun'.")
@@ -171,6 +173,11 @@ class Control(QObject):
         self._test_timer = QTimer(self)
         self._test_timer.setSingleShot(True)
         self._test_timer.timeout.connect(self.end_tests)
+        self._claude_timer = QTimer(self)
+        self._claude_timer.timeout.connect(self.keep_claude)
+        self._checked: dict[str, float] = {}      # Claude's settings files: the version that was looked at last
+        if self.engine.cfg["claude_waiting"]:
+            self._claude_timer.start(2000)
         self.commands = {f.__name__: f for f in (
             self.get_lights, self.list_options, self.set_lights, self.save_mode, self.change_settings,
             self.set_shortcut, self.tune_device, self.set_up_strip, self.rescan_devices)}
@@ -220,6 +227,12 @@ class Control(QObject):
                 self.asking = True
                 QTimer.singleShot(0, self._ask)            # answer first, then show the question
             return {"allowed": allowed}
+        if cmd == "seen":                         # an AI app has opened the MCP server
+            self.claude_seen(str(args.get("client", "")))
+            return {}
+        if cmd == "watch_claude":
+            self.watch_claude()
+            return {}
         fn = self.commands.get(cmd)
         if fn is None:
             raise ControlError(f"Unknown command {cmd!r}.")
@@ -240,6 +253,49 @@ class Control(QObject):
             if yes:
                 self.app.set_ai_control(True)
         self.app.ask_ai_control(answered)
+
+    # -------------------------------------------------------------------------------------- Claude --
+    # The Claude app reads its settings file only when it starts and writes it from memory while it runs, so an entry
+    # added meanwhile gets lost. Until each part of Claude has opened Ulukun once, the entry is put back.
+    def watch_claude(self) -> None:
+        """Claude was just connected."""
+        self.engine.cfg["claude_waiting"] = {n: time.time() + WAIT_DAYS * 86400 for n in claude.connected()}
+        self.engine.save()
+        self._checked.clear()
+        self._claude_timer.start(2000)
+        self.app.settings.refresh_values()
+
+    def stop_watching_claude(self, name: str | None = None) -> None:
+        """This part of Claude (None = all) needs no more watching."""
+        waiting = self.engine.cfg["claude_waiting"]
+        for n in [name] if name else list(waiting):
+            waiting.pop(n, None)
+        if not waiting:
+            self._claude_timer.stop()
+        self.engine.save()
+
+    def claude_seen(self, client: str) -> None:
+        name = claude.which(client)
+        log.info("opened by the AI app %s", client[:60])
+        if name in self.engine.cfg["claude_waiting"]:
+            self.stop_watching_claude(name)
+            self.app.settings.refresh_values()
+
+    def keep_claude(self) -> None:
+        files = claude.places()
+        for name, until in list(self.engine.cfg["claude_waiting"].items()):
+            if time.time() > until:
+                self.stop_watching_claude(name)
+                continue
+            try:
+                changed = files[name].stat().st_mtime if name in files else None
+                if changed is None or changed == self._checked.get(name):
+                    continue
+                if claude.put_back(name):
+                    log.info("%s had dropped Ulukun from its settings: added again", name)
+                self._checked[name] = changed
+            except (OSError, claude.ClaudeError):
+                pass                                        # just being written: look again in a moment
 
     # ------------------------------------------------------------------------------------- devices --
     def find(self, wanted) -> list[str]:

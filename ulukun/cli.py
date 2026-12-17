@@ -114,9 +114,11 @@ def setup(remove: bool = False) -> int:
             print("Not allowed, so nothing was changed.")
             return 1
     print("AI apps may control Ulukun.")
-    print("Connected: " + ", ".join(claude.connect()) + ".")
-    print("\nNow quit Claude completely and open it again (Claude Code: start a new session). Then just ask, for "
-          "example:\n  Make my lights rain, but dimmer.\n  Help me set up my LED strip.")
+    print("Added to: " + ", ".join(claude.connect()) + ".")
+    call("watch_claude")
+    print("\nIn Claude Code: start a new session.\nIn the Claude app: quit it completely and open it again. Closing the "
+          "window isn't enough: right-click its icon next to the clock and choose Quit.\n\nThen just ask, for example:\n"
+          "  Make my lights rain, but dimmer.\n  Help me set up my LED strip.")
     return 0
 
 

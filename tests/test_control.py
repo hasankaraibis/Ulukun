@@ -400,7 +400,7 @@ def test_setup_command():
     """`ulukun setup`: asks in the window, waits for the answer, and only then tells Claude."""
     real = cli.call, claude.connect
     out, connected = [], []
-    claude.connect = lambda: connected.append(1) or ["Claude Code"]
+    claude.connect = lambda: connected.append(1) or ["Claude Code"]        # (connected() still finds nothing)
     cli.print = lambda *a, **k: out.append(" ".join(map(str, a)))
     cli.call = lambda cmd, args=None: real[0](cmd, args, PIPE)
     try:
@@ -509,11 +509,72 @@ def test_claude_settings_files():
         w.settings.copy_btn.click()
         assert json.loads(QApplication.clipboard().text())["mcpServers"]["ulukun"] == claude.server()
         done(w)
+        # another copy's entry (a test install, for example) is not ours to remove
+        other = {"mcpServers": {"ulukun": {"command": r"D:\elsewhere\ulukun-cli.exe", "args": ["mcp"]}}}
+        code.write_text(json.dumps(other), "utf-8")
+        assert claude.disconnect() == [] and json.loads(code.read_text("utf-8")) == other
         code.write_text("{ broken", "utf-8")
         refused(claude.connect)
         assert code.read_text("utf-8") == "{ broken", "a file with a mistake must be left alone"
         assert sorted(p.name for p in d.iterdir()) == sorted([code.name, app.name]), "left something behind"
         assert Path(claude.server()["args"][0]).exists()
+    finally:
+        claude._code_file, claude._app_file = real
+
+
+def test_the_claude_entry_survives_until_claude_has_seen_it():
+    """The running Claude app writes its settings from memory and drops what was added meanwhile."""
+    d = Path(tempfile.mkdtemp())
+    code, app = d / ".claude.json", d / "claude_desktop_config.json"
+    real = claude._code_file, claude._app_file
+    claude._code_file, claude._app_file = (lambda: code), (lambda: app)
+
+    def there(f):
+        return "ulukun" in json.loads(f.read_text("utf-8")).get("mcpServers", {})
+
+    def overwrite(f, n):
+        f.write_text(json.dumps({"preferences": n}), "utf-8")
+        os.utime(f, (n, n))                                     # surely another time stamp
+    try:
+        code.write_text("{}", "utf-8")
+        w, eng, c = window(allowed=False)
+        w.go(4)
+        w.settings.claude_btn.click()
+        assert set(eng.cfg["claude_waiting"]) == {claude.CODE, claude.APP} and c._claude_timer.isActive()
+        assert "isn't enough" in w.settings.claude_text.text()
+        for n in (1000, 2000):
+            overwrite(app, n)
+            c.keep_claude()
+            assert there(app) and json.loads(app.read_text("utf-8"))["preferences"] == n
+        app.write_text("{ half writ", "utf-8")
+        c.keep_claude()                                         # must not disturb, and must look again
+        overwrite(app, 3000)
+        c.keep_claude()
+        assert there(app)
+        meta = {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                          "io.modelcontextprotocol/clientInfo": {"name": "claude-ai", "version": "1"},
+                          "io.modelcontextprotocol/clientCapabilities": {}}}
+        _serve([{"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": meta},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "get_lights", **meta}}])
+        APP.processEvents()
+        assert set(eng.cfg["claude_waiting"]) == {claude.CODE}, "the Claude app opened it, but that wasn't noticed"
+        assert "Ready: Claude app" in w.settings.claude_text.text(), w.settings.claude_text.text()
+        overwrite(app, 4000)                                    # from now on it is Claude's and the user's business
+        c.keep_claude()
+        assert not there(app)
+        _serve([{"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "clientInfo": {"name": "claude-code", "version": "2"}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "get_lights"}}])
+        APP.processEvents()
+        assert not eng.cfg["claude_waiting"] and not c._claude_timer.isActive()
+        w.settings.claude_btn.click()                           # disconnect: stays away
+        c.keep_claude()
+        assert not there(code)
+        eng.cfg["claude_waiting"] = {claude.APP: time.time() - 1}
+        c.keep_claude()
+        assert not there(app) and not eng.cfg["claude_waiting"], "it must give up some day"
+        assert claude.which("cursor") is None
+        done(w)
     finally:
         claude._code_file, claude._app_file = real
 

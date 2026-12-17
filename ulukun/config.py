@@ -33,6 +33,7 @@ DEFAULTS = {
     "hotkeys_enabled": True,
     "hotkeys": {},                # only changed shortcuts: action -> [modifiers, key] or null (see hotkeys.py)
     "ai_control": False,          # may the `ulukun` command and AI apps change the lights? (see control.py)
+    "claude_waiting": {},         # part of Claude that hasn't opened Ulukun yet -> until when to keep its entry there
     "close_behavior": "tray",     # "tray" (next to the clock) | "minimize" (taskbar) | "quit"
     "tray_hint_shown": False,     # the "still running next to the clock" note, shown once ever
     "start_minimized": True,      # when started with Windows

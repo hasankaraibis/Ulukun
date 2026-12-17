@@ -92,9 +92,9 @@ class SettingsPage(QWidget):
              "usual.", self.ai)
         self.claude_btn = QPushButton("")
         self.claude_btn.clicked.connect(self._claude)
-        _row(c, "Claude", "Adds Ulukun to the tools Claude can use, in the Claude app and in Claude Code. Afterwards "
-             "quit Claude completely and open it again. Then just ask: 'Make my lights rain, but dimmer' or 'Help me "
-             "set up my LED strip'.\n\nOnly Ulukun's own entry in Claude's settings is added or removed.",
+        _row(c, "Claude", "Adds Ulukun to the tools Claude can use, in the Claude app and in Claude Code. The Claude "
+             "app looks for new tools only when it starts, so quit it completely afterwards and open it again. Then just "
+             "ask: 'Make my lights rain, but dimmer' or 'Help me set up my LED strip'.\n\nOnly Ulukun's own entry in Claude's settings is added or removed.",
              self.claude_btn)
         self.claude_text = label("", "muted")
         c.lay.addWidget(self.claude_text)
@@ -160,9 +160,11 @@ class SettingsPage(QWidget):
         """Connect or disconnect. Connecting also allows it: that is what the user wants then."""
         try:
             if claude.connected():
+                self.app.control.stop_watching_claude()          # first, or it would be put back
                 claude.disconnect()
             else:
                 claude.connect()
+                self.app.control.watch_claude()
                 self.app.set_ai_control(True)
         except claude.ClaudeError as e:
             QMessageBox.warning(self.window(), "Claude", str(e))
@@ -219,10 +221,17 @@ class SettingsPage(QWidget):
     def _show_claude(self) -> None:
         here = claude.connected()
         self.claude_btn.setText("Disconnect Claude" if here else "Connect to Claude")
-        self.claude_text.setText("Not connected." if not here else f"Connected: {' and '.join(here)}. " + (
-            "If Claude doesn't see your lights yet, quit it completely and open it again."
-            if self.engine.cfg["ai_control"] else
-            "Claude can't do anything while the switch above is off."))
+        waiting = [n for n in here if n in self.engine.cfg["claude_waiting"]]
+        ready = [n for n in here if n not in waiting]
+        text = [f"Ready: {' and '.join(ready)}. Just ask in a new chat."] if ready else []
+        if claude.CODE in waiting:
+            text.append("Claude Code: one step left. Start a new session.")
+        if claude.APP in waiting:
+            text.append("Claude app: one step left. Quit it completely and open it again. Closing its window isn't enough: "
+                        "right-click its icon next to the clock and choose Quit.")
+        if here and not self.engine.cfg["ai_control"]:
+            text = ["Connected, but Claude can't do anything while the switch above is off."]
+        self.claude_text.setText("\n".join(text) or "Not connected.")
 
     def refresh_shortcuts(self) -> None:
         self.hk.blockSignals(True)

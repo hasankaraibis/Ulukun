@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 
 from . import __version__
 from .link import LinkError, call
@@ -122,6 +123,24 @@ def _call_tool(params: dict) -> dict:
     return {"content": [{"type": "text", "text": text}], "isError": bad}
 
 
+_told = False
+
+
+def _tell_app(client) -> None:
+    """Let Ulukun know, once, which AI app opened this (it shows that in the settings). Never holds up an answer."""
+    global _told
+    if _told or not isinstance(client, dict):
+        return
+    _told = True
+
+    def work() -> None:
+        try:
+            call("seen", {"client": str(client.get("name", ""))})
+        except LinkError:
+            pass                                            # Ulukun isn't running
+    threading.Thread(target=work, daemon=True).start()
+
+
 def answer(msg) -> dict | None:
     """The reply to one message, or None for notifications."""
     if not isinstance(msg, dict) or not isinstance(msg.get("method"), str):
@@ -133,7 +152,9 @@ def answer(msg) -> dict | None:
     try:
         if not isinstance(params, dict):
             raise RpcError(-32602, "params must be an object")
-        version = (params.get("_meta") or {}).get(META + "protocolVersion")
+        meta = params.get("_meta") or {}
+        version = meta.get(META + "protocolVersion")
+        _tell_app(params.get("clientInfo") if method == "initialize" else meta.get(META + "clientInfo"))
         new = version is not None
         if new and version != NEW:
             raise RpcError(-32022, "Unsupported protocol version", {"supported": [NEW], "requested": version})

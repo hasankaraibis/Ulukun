@@ -106,17 +106,42 @@ def _change(f: Path, entry: dict | None) -> None:
             pass
 
 
+def _is_mine(entry) -> bool:
+    """Does this entry start this copy of Ulukun (and not another one on the same PC)?"""
+    me = server()
+    return (isinstance(entry, dict) and entry.get("args") == me["args"]
+            and str(entry.get("command")).casefold() == me["command"].casefold())
+
+
 def connected() -> list[str]:
     """The parts of Claude that know this copy of Ulukun."""
     out = []
     for name, f in places().items():
         try:
-            e = _read(f).get("mcpServers", {}).get(NAME)
+            if _is_mine(_read(f).get("mcpServers", {}).get(NAME)):
+                out.append(name)
         except ClaudeError:
-            continue
-        if isinstance(e, dict) and {k: e.get(k) for k in ("command", "args")} == server():
-            out.append(name)
+            pass
     return out
+
+
+def put_back(name: str) -> bool:
+    """Add the entry again if it is gone. True if it was."""
+    f = places().get(name)
+    if f is None or NAME in _read(f).get("mcpServers", {}):
+        return False
+    _change(f, _entry(name))
+    return True
+
+
+def which(client: str) -> str | None:
+    """The part of Claude that calls itself `client` when it opens the MCP server."""
+    c = client.casefold()
+    return CODE if c.startswith("claude-code") else APP if c.startswith(("claude", "local-agent")) else None
+
+
+def _entry(name: str) -> dict:
+    return {"type": "stdio", **server()} if name == CODE else server()
 
 
 def connect() -> list[str]:
@@ -125,15 +150,15 @@ def connect() -> list[str]:
         raise ClaudeError("Claude isn't on this PC, or hasn't been opened yet. Install it from claude.ai/download, "
                           "open it once, then try again.")
     for name, f in found.items():
-        _change(f, {"type": "stdio", **server()} if name == CODE else server())
+        _change(f, _entry(name))
     return list(found)
 
 
 def disconnect() -> list[str]:
-    """Returns the parts of Claude that had Ulukun."""
+    """Returns the parts of Claude that had this copy of Ulukun. Another copy's entry stays."""
     had = []
     for name, f in places().items():
-        if NAME in _read(f).get("mcpServers", {}):
+        if _is_mine(_read(f).get("mcpServers", {}).get(NAME)):
             _change(f, None)
             had.append(name)
     return had

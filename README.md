@@ -52,8 +52,9 @@ In Claude Code (the terminal, or the Code tab of the Claude app), paste this:
    and installs for the current user. By default Ulukun then also starts with Windows; tell the user.
 2. Run the `ulukun-cli.exe ... setup` command the script prints. Ulukun asks the user for permission in its own window:
    tell them to choose Yes there. The command waits up to 5 minutes for that.
-3. Ask the user to quit Claude completely and open it again. After that the Ulukun tools are there, and
-   "help me set up my LED strip" continues with the lights.
+3. Tell the user that the Ulukun tools appear in new Claude Code sessions, and in the Claude app's chats after they
+   quit the app completely (right-click its icon next to the clock, *Quit*; closing the window isn't enough) and open
+   it again. There, "help me set up my LED strip" continues with the lights.
 
 </details>
 
@@ -85,7 +86,8 @@ settings, and guide you through setting up an LED strip. This is off until you s
 
 1. In Ulukun, open **Advanced → Settings → Claude and other AI apps** and click **Connect to Claude**. (Or run
    `ulukun setup` in a terminal, see below.)
-2. Quit Claude completely and open it again. In Claude Code, start a new session.
+2. Claude Code: start a new session. Claude app: quit it completely and open it again. Closing its window isn't
+   enough: right-click its icon next to the clock and choose *Quit*.
 3. Ask: *"Cinema mode, but keep the keyboards off"*, *"Give Rain the shortcut Ctrl+Alt+R"*, *"Help me set up my LED
    strip"*.
 
