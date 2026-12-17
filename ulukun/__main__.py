@@ -33,7 +33,7 @@ def self_check() -> int:
     log = logging.getLogger("ulukun.check")
     bad = 0
     for name in ("numpy", "cv2", "dxcam", "dxcam.processor.cv2_processor", "hid", "serial.tools.list_ports",
-                 "pyaudiowpatch", "PySide6.QtWidgets", "PySide6.QtNetwork", "ulukun.ui.window"):
+                 "pyaudiowpatch", "PySide6.QtWidgets", "PySide6.QtNetwork", "ulukun.ui.window", "ulukun.control", "ulukun.claude"):
         try:
             importlib.import_module(name)
         except Exception:
@@ -82,6 +82,7 @@ def main() -> int:
     server = QLocalServer()
     server.listen(single.NAME)
 
+    from .control import Control
     from .engine import Engine
     from .ui import MainWindow
 
@@ -90,6 +91,7 @@ def main() -> int:
     engine.scan()                # also writes the devices it finds to the log
     engine.start()
     win = MainWindow(engine)
+    win.control = Control(win)        # the `ulukun` command and AI apps; off until allowed in Settings
 
     def message() -> None:
         conn = server.nextPendingConnection()

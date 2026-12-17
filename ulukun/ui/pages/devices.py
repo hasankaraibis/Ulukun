@@ -141,6 +141,22 @@ class DeviceCard(Card):
             self.engine.save()
         self.form.build(TUNING_PARAMS, self.engine.tuning(key), setter)
 
+    def refresh(self) -> None:
+        """Show what was changed from outside this page. Sends nothing."""
+        e, key = self.engine, self.dev.info.key
+        for w, on in ((self.enabled, e.device_enabled(key)), (self.white, key in e.test_white)):
+            w.blockSignals(True)
+            w.setChecked(on)
+            w.blockSignals(False)
+            w.update()
+        self.form.set_values(e.tuning(key))
+        if isinstance(self.dev, SerialStrip):
+            self.layout_form.set_values(self.dev.layout)
+            self._about()
+            if self.layout_btn.isChecked() and key not in e.test_layout:      # the setup was finished elsewhere
+                self.layout_btn.setChecked(False)
+        self.update_state()
+
     def _toggle(self, on: bool) -> None:
         self.engine.cfg["device_enabled"][self.dev.info.key] = bool(on)
         self.engine.save()
@@ -245,3 +261,7 @@ class DevicesPage(QWidget):
     def tick(self) -> None:
         for c in self.cards:
             c.update_state()
+
+    def refresh(self) -> None:
+        for c in self.cards:
+            c.refresh()

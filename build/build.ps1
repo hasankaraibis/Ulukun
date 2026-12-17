@@ -27,6 +27,8 @@ if ($check.ExitCode -ne 0) {
     Get-Content "$env:USERPROFILE\.ulukun\ulukun.log" -Tail 30
     throw "The packaged app is incomplete"
 }
+$said = & "$Work\dist\Ulukun\ulukun-cli.exe" --version
+if ($said -ne "Ulukun $version") { throw "The packaged command doesn't work: $said" }
 $iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
           "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) { throw "Inno Setup 6 not found: https://jrsoftware.org/isinfo.php" }

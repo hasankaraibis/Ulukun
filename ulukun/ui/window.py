@@ -6,8 +6,8 @@ from ctypes import wintypes
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QMainWindow, QMenu, QPushButton,
-                               QScrollArea, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QMainWindow, QMenu, QMessageBox,
+                               QPushButton, QScrollArea, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from .. import automation as auto
 from .. import hotkeys, modes
@@ -145,7 +145,7 @@ class MainWindow(QMainWindow):
         self.nav_buttons[i].setChecked(True)
         # the page may have missed changes made on another page
         (self.home.refresh, self.effects.refresh, self.devices.tick, self.auto_page.tick,
-         self.settings.refresh_shortcuts)[i]()
+         self.settings.refresh)[i]()
 
     def set_view(self, view: str) -> None:
         adv = view == "Advanced"
@@ -242,6 +242,23 @@ class MainWindow(QMainWindow):
         self.engine.save()
         if pkey == "screen" and self.overlay.isVisible():
             self.overlay.start()                          # move the boxes to the other monitor
+
+    def set_ai_control(self, on: bool) -> None:
+        self.engine.cfg["ai_control"] = bool(on)
+        self.engine.save()
+        self.settings.refresh_values()
+
+    def ask_ai_control(self, answered) -> None:
+        """Someone ran `ulukun setup`: only the user can allow it, here in the window."""
+        self.show_normal()
+        box = QMessageBox(QMessageBox.Question, "Ulukun", "Let AI apps and the ulukun command control your lights?",
+                          QMessageBox.Yes | QMessageBox.No, self)
+        box.setInformativeText("They can change the lights, modes, shortcuts and settings of Ulukun on this PC. They "
+                               "can't see your screen.\n\nYou can switch this off again in Advanced → Settings.")
+        box.setDefaultButton(QMessageBox.No)
+        box.setAttribute(Qt.WA_DeleteOnClose)
+        box.finished.connect(lambda r: answered(r == QMessageBox.Yes))
+        box.open()
 
     def save_into_mode(self, mid: str, keys: list[str] | None = None) -> None:
         modes.snapshot_into(self.engine, mid, keys)

@@ -57,6 +57,23 @@ def text(keys: Keys | None) -> str:
     return "+".join([*mod_names(keys[0]), key_name(keys[1])]) if keys else ""
 
 
+def parse(s: str) -> Keys | None:
+    """"ctrl+alt+r" -> (3, 82), or None if it can't be read. The opposite of text()."""
+    mods, rest = 0, s.strip()
+    while "+" in rest[1:]:
+        first, after = rest.split("+", 1)
+        m = {"ctrl": MOD_CONTROL, "control": MOD_CONTROL, "alt": MOD_ALT, "shift": MOD_SHIFT, "win": MOD_WIN,
+             "windows": MOD_WIN, "altgr": CTRL_ALT}.get(first.strip().casefold())
+        if m is None:
+            break                                            # "Num +" has a plus of its own
+        mods, rest = mods | m, after.strip()
+    key = rest.casefold()
+    vk = next((k for k, n in KEY_NAMES.items() if n.casefold() == key), None)
+    if vk is None and len(rest) == 1:                        # a symbol, wherever it is on this keyboard
+        vk = next((k for k in SYMBOL_KEYS if key_name(k).casefold() == key), None)
+    return (mods, vk) if vk else None
+
+
 def problem(mods: int, vk: int) -> str:
     """Why these keys can't be a shortcut ("" = they can)."""
     if mods & MOD_WIN or vk in (VK_LWIN, VK_RWIN):

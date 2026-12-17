@@ -11,13 +11,17 @@ from PyInstaller.utils.win32.versioninfo import (FixedFileInfo, StringFileInfo, 
 ROOT = Path(SPECPATH).parent
 VERSION = re.search(r'__version__ = "([\d.]+)"', (ROOT / "ulukun" / "__init__.py").read_text("utf-8"))[1]
 nums = tuple(int(x) for x in (VERSION + ".0.0.0").split(".")[:4])
-info = VSVersionInfo(
-    ffi=FixedFileInfo(filevers=nums, prodvers=nums),
-    kids=[StringFileInfo([StringTable("040904B0", [StringStruct("ProductName", "Ulukun"),
-                                                   StringStruct("FileDescription", "Ulukun"),
-                                                   StringStruct("FileVersion", VERSION),
-                                                   StringStruct("ProductVersion", VERSION)])]),
-          VarFileInfo([VarStruct("Translation", [1033, 1200])])])
+
+
+def info(description):
+    return VSVersionInfo(
+        ffi=FixedFileInfo(filevers=nums, prodvers=nums),
+        kids=[StringFileInfo([StringTable("040904B0", [StringStruct("ProductName", "Ulukun"),
+                                                       StringStruct("FileDescription", description),
+                                                       StringStruct("FileVersion", VERSION),
+                                                       StringStruct("ProductVersion", VERSION)])]),
+              VarFileInfo([VarStruct("Translation", [1033, 1200])])])
+
 
 # the license texts of everything that gets packaged
 licenses = [(str(Path(sys.base_prefix) / "LICENSE.txt"), "licenses/Python")]
@@ -42,5 +46,11 @@ DROP = re.compile(r"opengl32sw|opencv_videoio_ffmpeg|Qt6(Quick|Qml|Pdf|Svg|Virtu
 a.binaries = [b for b in a.binaries if not DROP.search(b[0])]
 a.datas = [d for d in a.datas if not DROP.search(d[0])]
 exe = EXE(PYZ(a.pure), a.scripts, exclude_binaries=True, name="Ulukun", console=False, upx=False,
-          icon=str(ROOT / "assets" / "ulukun.ico"), version=info)
-COLLECT(exe, a.binaries, a.datas, upx=False, name="Ulukun")
+          icon=str(ROOT / "assets" / "ulukun.ico"), version=info("Ulukun"))
+
+# the `ulukun` command and AI connection: a small console program next to it, without Qt and numpy
+c = Analysis([str(ROOT / "run_cli.py")], pathex=[str(ROOT)], hiddenimports=["ulukun.mcp"],
+             excludes=["tkinter", "unittest", "pydoc", "PySide6", "numpy", "cv2"])
+cli = EXE(PYZ(c.pure), c.scripts, exclude_binaries=True, name="ulukun-cli", console=True, upx=False,
+          icon=str(ROOT / "assets" / "ulukun.ico"), version=info("Ulukun command"))
+COLLECT(exe, cli, a.binaries, a.datas, c.binaries, c.datas, upx=False, name="Ulukun")

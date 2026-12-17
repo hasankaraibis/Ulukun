@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QTime
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLineEdit, QScrollArea, QTimeEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLineEdit, QScrollArea, QTimeEdit, QVBoxLayout,
+                               QWidget)
 
 from ... import modes
 from ..widgets import Card, InfoButton, ToggleSwitch, check, label
@@ -36,7 +37,7 @@ class AutomationPage(QWidget):
         # --- auto cinema
         c = Card("Auto Cinema", "When a video plays fullscreen in a video app or browser, switch to Cinema mode. "
                  "When you leave fullscreen, your previous lights come back.", icon="")
-        _switch_row(c, "", a["auto_cinema"], app.accent, lambda on: self._set("auto_cinema", bool(on)))
+        self.cinema = _switch_row(c, "", a["auto_cinema"], app.accent, lambda on: self._set("auto_cinema", bool(on)))
         row = QHBoxLayout()
         row.addWidget(label("Video apps", ""))
         row.addWidget(InfoButton("Video apps", "Programs that count as video players, separated by commas "
@@ -54,23 +55,24 @@ class AutomationPage(QWidget):
         # --- lights off with the PC
         c = Card("Lights off with your PC", "Turn the lights off when you're away, and back on when you return.",
                  icon="")
-        c.lay.addWidget(check("When the PC is locked (Win+L)", a["off_on_lock"],
-                              lambda on: self._set("off_on_lock", bool(on)),
-                              "Lights go off on the lock screen and come back when you unlock."))
-        c.lay.addWidget(check("When the PC goes to sleep", a["off_on_sleep"],
-                              lambda on: self._set("off_on_sleep", bool(on)),
-                              "Lights go off right before sleep. After waking up, Ulukun reconnects the devices "
-                              "and turns them back on."))
-        c.lay.addWidget(check("When the monitor turns off", a["off_on_monitor"],
-                              lambda on: self._set("off_on_monitor", bool(on)),
-                              "Lights go off when Windows turns the screen off after inactivity, and come back "
-                              "when it turns on."))
+        self.offs = {}
+        for key, text, help_text in (
+                ("off_on_lock", "When the PC is locked (Win+L)",
+                 "Lights go off on the lock screen and come back when you unlock."),
+                ("off_on_sleep", "When the PC goes to sleep",
+                 "Lights go off right before sleep. After waking up, Ulukun reconnects the devices and turns them back "
+                 "on."),
+                ("off_on_monitor", "When the monitor turns off",
+                 "Lights go off when Windows turns the screen off after inactivity, and come back when it turns on.")):
+            self.offs[key] = check(text, a[key], lambda on, key=key: self._set(key, bool(on)), help_text)
+            c.lay.addWidget(self.offs[key])
         v.addWidget(c)
 
         # --- schedule
         c = Card("Evening schedule", "Use a calmer mode at night automatically, then switch back in the morning.",
                  icon="")
-        _switch_row(c, "", a["schedule"], app.accent, lambda on: self._set("schedule", bool(on), resched=True))
+        self.schedule = _switch_row(c, "", a["schedule"], app.accent,
+                                    lambda on: self._set("schedule", bool(on), resched=True))
         row = QHBoxLayout()
         row.addWidget(label("From", ""))
         self.t_start = QTimeEdit(QTime.fromString(a["schedule_start"], "HH:mm"))
@@ -108,6 +110,24 @@ class AutomationPage(QWidget):
     def _apps_changed(self) -> None:
         apps = [x.strip().lower() for x in self.apps.text().split(",") if x.strip()]
         self._set("video_apps", apps)
+
+    def refresh(self) -> None:
+        """Show what was changed from outside this page. Sends nothing."""
+        a = self.engine.cfg["automation"]
+        todo = [(self.cinema, self.cinema.setChecked, a["auto_cinema"]),
+                (self.schedule, self.schedule.setChecked, a["schedule"]),
+                (self.apps, self.apps.setText, ", ".join(a["video_apps"])),
+                (self.t_start, self.t_start.setTime, QTime.fromString(a["schedule_start"], "HH:mm")),
+                (self.t_end, self.t_end.setTime, QTime.fromString(a["schedule_end"], "HH:mm")),
+                (self.mode, self.mode.setCurrentIndex, max(0, self.mode.findData(a["schedule_mode"])))]
+        for key, w in self.offs.items():
+            box = w.findChild(QCheckBox)
+            todo.append((box, box.setChecked, a[key]))
+        for w, show, value in todo:
+            w.blockSignals(True)
+            show(value)
+            w.blockSignals(False)
+            w.update()
 
     def tick(self) -> None:
         a = self.engine.cfg["automation"]

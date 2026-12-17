@@ -26,10 +26,12 @@ SolidCompression=yes
 WizardStyle=modern
 ; Ulukun hides next to the clock when its window closes, so [Code] closes it
 CloseApplications=no
+ChangesEnvironment=WizardIsTaskSelected('command')
 
 [Tasks]
 Name: startup; Description: "Start Ulukun with Windows (hidden next to the clock)"
 Name: desktop; Description: "Create a desktop shortcut"; Flags: unchecked
+Name: command; Description: "Add the ""ulukun"" command to terminals (for scripts; Claude doesn't need it)"; Flags: unchecked
 
 [InstallDelete]
 ; parts of an older version must not stay behind
@@ -37,6 +39,10 @@ Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
+Source: "ulukun.cmd"; DestDir: "{app}\bin"; Flags: ignoreversion
+
+[Registry]
+Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}\bin"; Tasks: command; Check: not InPath
 
 [Icons]
 Name: "{userprograms}\Ulukun"; Filename: "{app}\Ulukun.exe"
@@ -45,6 +51,10 @@ Name: "{userstartup}\Ulukun"; Filename: "{app}\Ulukun.exe"; Parameters: "--minim
 
 [Run]
 Filename: "{app}\Ulukun.exe"; Description: "Start Ulukun now"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+; Claude must not keep looking for a program that is gone
+Filename: "{app}\ulukun-cli.exe"; Parameters: "setup --remove"; Flags: runhidden; RunOnceId: "claude"
 
 [UninstallDelete]
 ; the app can create this one itself (Settings > Start with Windows)
@@ -65,6 +75,30 @@ begin
   Result := not CheckForMutexes(RunningMutex);
 end;
 
+// The user's own list of folders where terminals look for commands
+function InPath(): Boolean;
+var
+  Path: String;
+begin
+  Result := RegQueryStringValue(HKCU, 'Environment', 'Path', Path)
+            and (Pos(Lowercase(ExpandConstant(';{app}\bin;')), Lowercase(';' + Path + ';')) > 0);
+end;
+
+procedure RemoveFromPath();
+var
+  Path, Entry: String;
+  At: Integer;
+begin
+  Entry := ExpandConstant('{app}\bin');
+  if not InPath() then exit;
+  RegQueryStringValue(HKCU, 'Environment', 'Path', Path);
+  Path := ';' + Path + ';';
+  At := Pos(Lowercase(';' + Entry + ';'), Lowercase(Path));
+  Delete(Path, At, Length(Entry) + 1);
+  Path := Copy(Path, 2, Length(Path) - 2);            // without the two ; added above
+  RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Path);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   if CloseUlukun() then
@@ -82,6 +116,8 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
+  if CurUninstallStep = usUninstall then
+    RemoveFromPath();
   if (CurUninstallStep = usPostUninstall) and not UninstallSilent then
     if MsgBox('Also delete your Ulukun settings (modes, colors, LED layout)?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
       DelTree(ExpandConstant('{%USERPROFILE}\.ulukun'), True, True, True);

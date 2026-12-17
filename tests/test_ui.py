@@ -15,7 +15,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from PySide6.QtCore import QPoint, QPointF, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt  # noqa: E402
 from PySide6.QtGui import QWheelEvent  # noqa: E402
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QDoubleSpinBox, QMessageBox,  # noqa: E402
                                QPushButton, QSlider, QSpinBox)
@@ -52,6 +52,7 @@ def done(w):
     w.tray.hide()
     w.hide()
     w.deleteLater()
+    APP.sendPostedEvents(None, QEvent.DeferredDelete)           # really gone, so later tests don't get slower
     APP.processEvents()
 
 

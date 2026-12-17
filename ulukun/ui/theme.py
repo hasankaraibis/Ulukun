@@ -24,6 +24,7 @@ ICON_FONT = "Segoe Fluent Icons"
 # Segoe Fluent Icons glyphs
 I_HOME, I_EFFECTS, I_DEVICES, I_AUTO, I_SETTINGS = "", "", "", "", ""
 I_POWER, I_SUN, I_INFO, I_RESET, I_SAVE, I_REFRESH = "", "", "", "", "", ""
+I_AI = ""
 I_KEYBOARD, I_STRIP, I_EYE = "", "", ""
 
 

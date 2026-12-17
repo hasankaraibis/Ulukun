@@ -4,9 +4,10 @@ from __future__ import annotations
 import os
 import subprocess
 
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
-from ... import __version__, autostart
+from ... import __version__, autostart, claude
 from ... import config as cfgmod
 from .. import theme
 from ...devices import SUPPORTED
@@ -19,7 +20,9 @@ CLOSE = [("tray", "Hide next to the clock (tray)"), ("minimize", "Minimize to th
 
 def _row(card: Card, text: str, help_text: str, widget) -> None:
     h = QHBoxLayout()
-    h.addWidget(label(text, ""))
+    name = label(text, "")
+    name.setWordWrap(False)
+    h.addWidget(name)
     if help_text:
         h.addWidget(InfoButton(text, help_text))
     h.addStretch(1)
@@ -78,6 +81,29 @@ class SettingsPage(QWidget):
         c.lay.addWidget(self.shortcuts)
         v.addWidget(c)
 
+        # AI apps
+        c = Card("Claude and other AI apps", icon=theme.I_AI)
+        self.ai = ToggleSwitch(cfg["ai_control"], app.accent)
+        self.ai.toggled.connect(app.set_ai_control)
+        _row(c, "Let AI apps control Ulukun", "When this is on, an AI app you connected, or the 'ulukun' command in a "
+             "terminal, can do what the buttons here do: change lights, modes, shortcuts and settings, and help you set "
+             "up an LED strip.\n\nIt only works on this PC and only for your Windows account. They can't see your "
+             "screen. What you ask an AI app, and Ulukun's answers (like which lights you have), go through that app as "
+             "usual.", self.ai)
+        self.claude_btn = QPushButton("")
+        self.claude_btn.clicked.connect(self._claude)
+        _row(c, "Claude", "Adds Ulukun to the tools Claude can use, in the Claude app and in Claude Code. Afterwards "
+             "quit Claude completely and open it again. Then just ask: 'Make my lights rain, but dimmer' or 'Help me "
+             "set up my LED strip'.\n\nOnly Ulukun's own entry in Claude's settings is added or removed.",
+             self.claude_btn)
+        self.claude_text = label("", "muted")
+        c.lay.addWidget(self.claude_text)
+        self.copy_btn = QPushButton("Copy settings")
+        self.copy_btn.clicked.connect(self._copy)
+        _row(c, "Another AI app", "For apps that can use MCP servers: copies the few lines they need, ready to paste into "
+             "their MCP settings.", self.copy_btn)
+        v.addWidget(c)
+
         # appearance
         c = Card("Appearance", icon=theme.I_EFFECTS)
         h = QHBoxLayout()
@@ -130,6 +156,22 @@ class SettingsPage(QWidget):
         self._set("hotkeys_enabled", bool(on))
         self.app.update_hotkeys()
 
+    def _claude(self) -> None:
+        """Connect or disconnect. Connecting also allows it: that is what the user wants then."""
+        try:
+            if claude.connected():
+                claude.disconnect()
+            else:
+                claude.connect()
+                self.app.set_ai_control(True)
+        except claude.ClaudeError as e:
+            QMessageBox.warning(self.window(), "Claude", str(e))
+        self.refresh_values()
+
+    def _copy(self) -> None:
+        QGuiApplication.clipboard().setText(claude.snippet())
+        self.copy_btn.setText("Copied")
+
     def _accent(self, col: str) -> None:
         self._set("accent", col)
         self.app.set_accent(col)
@@ -151,6 +193,36 @@ class SettingsPage(QWidget):
             self.autostart.update()
             QMessageBox.warning(self.window(), "Start with Windows", f"Couldn't change the startup setting: {e}")
             return
+
+    def refresh(self) -> None:
+        self.refresh_values()
+        self.refresh_shortcuts()
+
+    def refresh_values(self) -> None:
+        """Show what was changed from outside this page (except the shortcuts). Sends nothing."""
+        cfg = self.engine.cfg
+        for w, show, value in ((self.ai, self.ai.setChecked, cfg["ai_control"]),
+                               (self.autostart, self.autostart.setChecked, autostart.is_enabled()),
+                               (self.minimized, self.minimized.setChecked, cfg["start_minimized"]),
+                               (self.close_box, self.close_box.setCurrentIndex,
+                                max(0, self.close_box.findData(cfg["close_behavior"]))),
+                               (self.fps, self.fps.setCurrentIndex, max(0, self.fps.findData(cfg["fps"])))):
+            w.blockSignals(True)
+            show(value)
+            w.blockSignals(False)
+            w.update()
+        self._mark_accent()
+        self.copy_btn.setText("Copy settings")
+        if self.app.stack.currentWidget() is self:        # reads Claude's files, so only when it is on screen
+            self._show_claude()
+
+    def _show_claude(self) -> None:
+        here = claude.connected()
+        self.claude_btn.setText("Disconnect Claude" if here else "Connect to Claude")
+        self.claude_text.setText("Not connected." if not here else f"Connected: {' and '.join(here)}. " + (
+            "If Claude doesn't see your lights yet, quit it completely and open it again."
+            if self.engine.cfg["ai_control"] else
+            "Claude can't do anything while the switch above is off."))
 
     def refresh_shortcuts(self) -> None:
         self.hk.blockSignals(True)
