@@ -814,12 +814,16 @@ def test_bluetooth_hue_lamp_with_several_colors():
         on.show(RED)
         until(lambda: on.d.count == 5, "its five colors aren't noticed")
         on.show(RED, RED, RED, RED, (0, 0, 255))
-        until(lambda: 9 in bluetooth.hue_parts(lamp.written[-1][2]) if lamp.written else False, lamp.last)
-        g = bluetooth.hue_parts(lamp.written[-1][2])[9]
-        assert g[0] == len(g) - 1 == 4 + 15 and g[1] >> 4 == 5
-        b = g[5 + 12:]
-        x, y = (b[0] | (b[1] & 15) << 8) / 4095 * 0.7347, (b[1] >> 4 | b[2] << 4) / 4095 * 0.8264
-        assert near((x, y), to_xy((0, 0, 255)), 0.001), (x, y)
+
+        def last_is_blue() -> bool:                              # the first message may still show the picture before
+            g = bluetooth.hue_parts(lamp.written[-1][2]).get(9) if lamp.written else None
+            if not g:
+                return False
+            assert g[0] == len(g) - 1 == 4 + 15 and g[1] >> 4 == 5
+            b = g[5 + 12:]
+            x, y = (b[0] | (b[1] & 15) << 8) / 4095 * 0.7347, (b[1] >> 4 | b[2] << 4) / 4095 * 0.8264
+            return near((x, y), to_xy((0, 0, 255)), 0.001)
+        until(last_is_blue, lamp.last)
 
 
 def test_bluetooth_strips():

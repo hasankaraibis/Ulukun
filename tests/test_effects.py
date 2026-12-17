@@ -405,7 +405,9 @@ def test_render_loop_survives_errors():
             raise RuntimeError("test error (expected)")
     eng._sync_sources = flaky
     eng.start()
-    time.sleep(0.6)
+    end = time.monotonic() + 15                  # a busy computer draws few pictures a second
+    while len(calls) <= 12 and time.monotonic() < end:
+        time.sleep(0.02)
     alive, n, shown = eng._thread.is_alive(), len(calls), set(eng.last_colors)
     eng.stop()
     assert alive and n > 10, f"the render loop stopped after an error ({n} frames)"
