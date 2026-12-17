@@ -99,17 +99,47 @@ begin
   RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Path);
 end;
 
+// AI apps keep ulukun-cli.exe open as long as they run, and open files can't be replaced. It holds no data, so it
+// can simply be ended; the AI app starts it again when it needs it.
+procedure EndCommands();
+var
+  Code: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM ulukun-cli.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+// Ends them and removes the old program, so that nobody can start it again while the files are being replaced.
+function RemoveCommand(): Boolean;
+var
+  Cli: String;
+  Tries: Integer;
+begin
+  Cli := ExpandConstant('{app}\ulukun-cli.exe');
+  Result := not FileExists(Cli);
+  for Tries := 1 to 20 do
+  begin
+    if Result then exit;
+    EndCommands();
+    Sleep(250);
+    Result := DeleteFile(Cli);
+  end;
+end;
+
+// Runs before anything is changed: if this says no, the installed version stays as it is.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  if CloseUlukun() then
-    Result := ''
+  if not CloseUlukun() then
+    Result := 'Ulukun is still running. Right-click its icon next to the clock, choose Quit, then try again.'
+  else if not RemoveCommand() then
+    Result := 'An AI app is still using Ulukun. Quit it completely (for Claude: right-click its icon next to the clock, choose Quit), then try again.'
   else
-    Result := 'Ulukun is still running. Right-click its icon next to the clock, choose Quit, then try again.';
+    Result := '';
 end;
 
 function InitializeUninstall(): Boolean;
 begin
   Result := CloseUlukun();
+  EndCommands();
   if not Result then
     SuppressibleMsgBox('Ulukun is still running. Right-click its icon next to the clock, choose Quit, then try again.', mbError, MB_OK, IDOK);
 end;
