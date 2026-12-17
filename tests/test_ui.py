@@ -24,11 +24,12 @@ APP = QApplication.instance() or QApplication(sys.argv)
 
 from test_effects import _fake_engine  # noqa: E402
 
-from ulukun import modes  # noqa: E402
+from ulukun import config, hotkeys, modes  # noqa: E402
 from ulukun.effects import EFFECTS  # noqa: E402
 from ulukun.engine import SCREEN_SYNC, TUNING_PARAMS  # noqa: E402
 from ulukun.ui import MainWindow  # noqa: E402
 from ulukun.ui.basic import BRIGHT, QUICK  # noqa: E402
+from ulukun.ui.shortcuts import ShortcutDialog  # noqa: E402
 from ulukun.ui.widgets import ParamForm, ToggleSwitch  # noqa: E402
 
 HOME, EFFECTS_PAGE, DEVICES_PAGE, AUTO_PAGE, SETTINGS_PAGE = range(5)
@@ -535,6 +536,251 @@ def test_home_explains_missing_lights():
         bad.append("Home doesn't show why the strip can't be used")
     done(w)
     check(bad)
+
+
+# --- keyboard shortcuts ------------------------------------------------------------------------------
+CA, CAS = hotkeys.CTRL_ALT, hotkeys.CTRL_ALT | hotkeys.MOD_SHIFT
+R = (CA, ord("R"))
+
+
+class FakeWindows:
+    """Pretends to be Windows: remembers which shortcuts are registered. Nothing global is touched."""
+
+    def __init__(self, taken=()):
+        self.taken, self.on = set(taken), {}
+
+    def __enter__(self):
+        self.real = hotkeys._register, hotkeys.unregister, hotkeys.typed_character
+
+        def reg(hwnd, hid, keys):
+            if keys in self.taken or keys in self.on.values():
+                return False
+            if hid != hotkeys.TEST_ID:
+                self.on[hid] = keys
+            return True
+        hotkeys._register = reg
+        hotkeys.unregister = lambda hwnd: self.on.clear()
+        hotkeys.typed_character = lambda keys: "#" if keys == (CA, ord("3")) else ""
+        return self
+
+    def __exit__(self, *a):
+        hotkeys._register, hotkeys.unregister, hotkeys.typed_character = self.real
+
+    def press(self, w, keys):
+        """Like pressing the keys anywhere in Windows."""
+        if keys in self.on.values():
+            w._hotkey(hotkeys.action_for(w.engine.cfg, hotkeys.keys_from_message(keys[0] | keys[1] << 16)))
+
+
+def with_dialog(w, action, use):
+    """Open the shortcut dialog, let use(dialog) operate it, and go on as if it had been shown."""
+    real, seen = ShortcutDialog.exec, []
+
+    def run(dlg):
+        seen.append(dlg.action)
+        use(dlg)
+        return dlg.result()
+    ShortcutDialog.exec = run
+    try:
+        w.edit_shortcut(action) if isinstance(action, (str, type(None))) else action.click()
+    finally:
+        ShortcutDialog.exec = real
+    return seen[0] if seen else None
+
+
+def test_rain_gets_its_own_shortcut():
+    """Pick Rain, press 'Add a shortcut', press Ctrl+Alt+R, save: from then on the keys start Rain."""
+    with FakeWindows() as win:
+        w, eng = window("Basic")
+        bad = []
+        w.apply_effect("Rain")
+        spins = w.home.form.findChildren(QAbstractSpinBox)
+        spins[0].setValue(0.4)                               # brightness
+        w.set_param(eng.keys(), "Rain", "drops", 21)
+        btn = w.home.key_btn
+        if not btn.isVisibleTo(w.home) or "Add" not in btn.text():
+            bad.append(f"the Adjust panel has no way to add a shortcut: {btn.text()!r}")
+
+        def record(dlg):
+            if win.on:
+                bad.append("old shortcuts still fire while new keys are recorded")
+            if dlg.save_btn.isEnabled():
+                bad.append("Save works before any keys were pressed")
+            dlg.press(*R)
+            dlg.save_btn.click()
+        act = with_dialog(w, btn, record)
+        if act != "effect:Rain":
+            bad.append(f"the dialog is for {act}")
+        if "Ctrl+Alt+R" not in btn.text() or w.home.effect_tiles["Rain"].shortcut != "Ctrl+Alt+R":
+            bad.append(f"the new shortcut isn't shown: {btn.text()!r}, {w.home.effect_tiles['Rain'].shortcut!r}")
+        w.apply_mode("cinema")
+        w.set_power(False)
+        win.press(w, R)
+        if {eng.effect_name_for(k) for k in eng.keys()} != {"Rain"} or not eng.cfg["power"]:
+            bad.append("Ctrl+Alt+R doesn't start Rain")
+        if any(eng.device_effect(k).v["drops"] != 21 or eng.assignment(k)["brightness"] != 0.4 for k in eng.keys()):
+            bad.append(f"Rain forgot its settings: {eng.cfg['assign']['strip']}")
+        win.press(w, (CA, ord("1")))
+        if modes.common_mode(eng) != "cinema":
+            bad.append("the other shortcuts stopped working")
+        if hotkeys.bindings(config.load()).get("effect:Rain") != R:
+            bad.append("the shortcut is forgotten after a restart")
+        done(w)
+        check(bad)
+
+
+def test_every_mode_and_effect_can_have_a_shortcut():
+    with FakeWindows() as win:
+        w, eng = window()
+        bad = []
+        pool = [(m, k) for m in (CAS, hotkeys.MOD_CONTROL | hotkeys.MOD_SHIFT) for k in range(0x41, 0x5B)]
+        for action, keys in zip(hotkeys.ACTIONS, pool):
+            w.set_shortcut(action, keys)
+        if len(win.on) != len(hotkeys.ACTIONS) or len(w.settings.shortcuts.rows) != len(hotkeys.ACTIONS):
+            bad.append(f"{len(win.on)} of {len(hotkeys.ACTIONS)} shortcuts are on")
+        for action, keys in zip(hotkeys.ACTIONS, pool):
+            kind, _, name = action.partition(":")
+            win.press(w, keys)
+            got = modes.common_mode(eng) if kind == "mode" else eng.effect_name_for("kb1")
+            if name and got != name:
+                bad.append(f"{hotkeys.text(keys)} should start {name}, not {got}")
+        missing = [n for n, _t, _d in QUICK if f"effect:{n}" not in hotkeys.ACTIONS and n != "Off"]
+        if missing:
+            bad.append(f"no shortcut possible for {missing}")
+        done(w)
+        check(bad)
+
+
+def test_shortcut_list_changes_and_removes():
+    with FakeWindows() as win:
+        w, eng = window()
+        w.go(SETTINGS_PAGE)
+        bad = []
+        lst = w.settings.shortcuts
+
+        def rows():
+            return {a: r.change.text() for a, r in lst.rows.items()}
+        if rows() != {a: hotkeys.text(k) for a, k in hotkeys.DEFAULTS.items()} or lst.reset_btn.isEnabled():
+            bad.append(f"the list starts with {rows()}")
+        if "#" not in lst.rows["mode:rest"].note.text():
+            bad.append("no hint that Ctrl+Alt+3 takes # away")
+        # give Cinema's keys to Rain: the dialog says so, and Cinema loses them
+        told = []
+
+        def take(dlg):
+            dlg.box.setCurrentIndex(dlg.box.findData("effect:Rain"))
+            dlg.press(CA, ord("1"))
+            told.append(dlg.note.text())
+            dlg.save_btn.click()
+        with_dialog(w, lst.add_btn, take)
+        if "Cinema mode" not in told[0]:
+            bad.append(f"taking Cinema's keys: the dialog only says {told[0]!r}")
+        if rows().get("effect:Rain") != "Ctrl+Alt+1" or "mode:cinema" in rows():
+            bad.append(f"after taking Cinema's keys: {rows()}")
+        if w.home.tiles["cinema"].shortcut or "Ctrl" in w.tray_modes["cinema"].text():
+            bad.append("Cinema still shows its old shortcut")
+        win.press(w, (CA, ord("1")))
+        if eng.effect_name_for("strip") != "Rain":
+            bad.append("Ctrl+Alt+1 doesn't start Rain now")
+        # change one, remove one, change nothing with Cancel
+        with_dialog(w, lst.rows["mode:day"].change, lambda d: (d.press(CAS, ord("D")), d.save_btn.click()))
+        lst.rows["mode:rest"].remove.click()
+        with_dialog(w, lst.rows["toggle"].change, lambda d: (d.press(CAS, ord("X")), d.reject()))
+        with_dialog(w, lst.rows["dimmer"].change, lambda d: d.remove_btn.click())
+        r = rows()
+        if r["mode:day"] != "Ctrl+Alt+Shift+D" or {"mode:rest", "dimmer"} & set(r) or r["toggle"] != "Ctrl+Alt+L":
+            bad.append(f"after changing, removing and cancelling: {r}")
+        if set(win.on.values()) != set(hotkeys.bindings(eng.cfg).values()):
+            bad.append("Windows has other shortcuts than the list shows")
+        if not w.tray_modes["day"].text().endswith("Ctrl+Alt+Shift+D"):
+            bad.append(f"the tray menu shows {w.tray_modes['day'].text()!r}")
+        real, QMessageBox.question = QMessageBox.question, lambda *a, **k: QMessageBox.Yes
+        lst.reset_btn.click()
+        QMessageBox.question = real
+        if hotkeys.bindings(eng.cfg) != hotkeys.DEFAULTS or len(rows()) != len(hotkeys.DEFAULTS):
+            bad.append("Reset doesn't bring the original shortcuts back")
+        done(w)
+        check(bad)
+
+
+def test_unusable_keys_are_refused():
+    busy = (CA, ord("K"))
+    with FakeWindows(taken=[busy]) as win:
+        w, eng = window()
+        bad = []
+        win.on.clear()                                       # what edit_shortcut() does before it opens the dialog
+        dlg = ShortcutDialog(w, "effect:Rain")
+        for keys, word in (((hotkeys.MOD_CONTROL, ord("C")), "two"), ((0, ord("R")), "two"), (busy, "Another app"),
+                           ((hotkeys.MOD_WIN | hotkeys.MOD_ALT, ord("R")), "Windows key"), ((CA, 0x1B), "can't be used")):
+            dlg.press(*R)
+            dlg.press(*keys)                                 # a good one first: it must not stay behind
+            if dlg.save_btn.isEnabled() or dlg.keys or word not in dlg.note.text():
+                bad.append(f"{hotkeys.text(keys)}: {dlg.note.text()!r}, Save is {dlg.save_btn.isEnabled()}")
+        dlg.press(CA, ord("3"))
+        if not dlg.save_btn.isEnabled() or "#" not in dlg.note.text():
+            bad.append("Ctrl+Alt+3: no hint that # can't be typed any more")
+        dlg.reject()
+        # keys another app took after they were chosen: shown as not working, not as if they did
+        w.set_shortcut("effect:Rain", busy)
+        if "another app" not in w.settings.shortcuts.rows["effect:Rain"].note.text() \
+                or w.home.effect_tiles["Rain"].shortcut:
+            bad.append("a shortcut that Windows refused looks like it works")
+        done(w)
+        check(bad)
+
+
+def test_shortcuts_switched_off():
+    with FakeWindows() as win:
+        w, eng = window()
+        bad = []
+        w.settings.hk.click()
+        if win.on or any(t.shortcut for t in w.home.tiles.values()) or "Ctrl" in w.tray_modes["day"].text():
+            bad.append("switched off, but shortcuts are still registered or shown")
+        with_dialog(w, "effect:Rain", lambda d: (d.press(*R), d.save_btn.click()))     # asked for one: on again
+        if not w.settings.hk.isChecked() or R not in win.on.values():
+            bad.append("a new shortcut doesn't work because shortcuts stay switched off")
+        done(w)
+        check(bad)
+
+
+def test_broken_shortcut_settings():
+    """Nonsense in the settings file must not stop the app or disable the good shortcuts."""
+    cfg = {"hotkeys": {"mode:day": [3], "mode:rest": "x", "gone:thing": [3, 65], "effect:Rain": [3, 49],
+                       "effect:Night Sky": [3, 49], "toggle": None, "mode:focus": [True, 65]}}
+    b = hotkeys.bindings(cfg)
+    assert [a for a, k in b.items() if k == (3, 49)] in (["effect:Rain"], ["effect:Night Sky"])
+    assert "toggle" not in b and "gone:thing" not in b
+    assert [b[f"mode:{m}"] for m in ("day", "rest", "focus")] == [hotkeys.DEFAULTS[f"mode:{m}"]
+                                                                  for m in ("day", "rest", "focus")]
+    assert len(set(b.values())) == len(b)
+
+
+def test_dialog_takes_real_key_events():
+    from PySide6.QtTest import QTest
+    with FakeWindows():
+        w, eng = window()
+        bad = []
+        real, hotkeys.held_modifiers = hotkeys.held_modifiers, lambda: 0
+        dlg = ShortcutDialog(w, "effect:Rain")
+        dlg.show()
+        QTest.keyPress(dlg.field, Qt.Key_Control)
+        if "Ctrl" not in dlg.field.text():
+            bad.append(f"holding Ctrl shows {dlg.field.text()!r}")
+        QTest.keyClick(dlg.field, Qt.Key_R, Qt.ControlModifier | Qt.AltModifier)
+        QTest.keyRelease(dlg.field, Qt.Key_Control)
+        if dlg.keys != R or dlg.field.text() != "Ctrl + Alt + R":
+            bad.append(f"Ctrl+Alt+R was read as {dlg.keys} {dlg.field.text()!r}")
+        QTest.keyClick(dlg.field, Qt.Key_Return)
+        if dlg.result() != ShortcutDialog.Accepted:
+            bad.append("Enter doesn't save")
+        dlg = ShortcutDialog(w, "effect:Rain")
+        dlg.show()
+        QTest.keyClick(dlg.field, Qt.Key_Escape)
+        if dlg.isVisible():
+            bad.append("Esc doesn't close the dialog")
+        hotkeys.held_modifiers = real
+        done(w)
+        check(bad)
 
 
 if __name__ == "__main__":

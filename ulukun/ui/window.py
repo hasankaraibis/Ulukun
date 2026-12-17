@@ -19,6 +19,7 @@ from .pages.devices import DevicesPage
 from .pages.effects import EffectsPage
 from .pages.settings import SettingsPage
 from .preview import CaptureOverlay, app_icon
+from .shortcuts import ShortcutDialog
 from .widgets import Segmented, ToggleSwitch, glyph, guard_wheel, label
 
 NAV = [("Home", theme.I_HOME), ("Effects", theme.I_EFFECTS), ("Devices", theme.I_DEVICES),
@@ -30,8 +31,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.engine = engine
         self.accent = engine.cfg.get("accent", "#7c5cff")
-        self.hotkeys_failed: list[str] = []
-        self._hotkeys_on = False
+        self.hotkeys_failed: list[str] = []          # actions whose keys another app uses
         self._tray_hint_shown = False
         QApplication.instance().setStyleSheet(theme.stylesheet(self.accent))
         QApplication.instance().setFont(theme.ui_font(10))
@@ -144,7 +144,8 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(i)
         self.nav_buttons[i].setChecked(True)
         # the page may have missed changes made on another page
-        (self.home.refresh, self.effects.refresh, self.devices.tick, self.auto_page.tick, self.settings.tick)[i]()
+        (self.home.refresh, self.effects.refresh, self.devices.tick, self.auto_page.tick,
+         self.settings.refresh_shortcuts)[i]()
 
     def set_view(self, view: str) -> None:
         adv = view == "Advanced"
@@ -182,12 +183,14 @@ class MainWindow(QMainWindow):
         self.refresh_all()
 
     def apply_effect(self, name: str, keys: list[str] | None = None) -> None:
-        """Hand-picked effect (Quick effects / Advanced). Uses its last settings, full brightness."""
+        """Hand-picked effect (Quick effects / Advanced). It starts the way it was last used."""
         keys = keys or self.engine.keys()
+        cfg = self.engine.cfg
         self._unlink_if_partial(keys)
         with self.engine._lock:
             for k in keys:
-                self.engine.assign(k, name, self.engine.cfg["effect_values"].get(name, {}), 1.0, None, fresh=True)
+                self.engine.assign(k, name, cfg["effect_values"].get(name, {}),
+                                   cfg["effect_brightness"].get(name, 1.0), None, fresh=True)
             self.engine.cfg["power"] = True
         self.engine.save()
         self.refresh_all()
@@ -311,8 +314,8 @@ class MainWindow(QMainWindow):
         m.addAction(self.tray_power)
         m.addSeparator()
         self.tray_modes = {}
-        for i, mid in enumerate(modes.ORDER):
-            act = QAction(f"{modes.DEFAULT_MODES[mid]['name']}\tCtrl+Alt+{i + 1}", self, checkable=True)
+        for mid in modes.ORDER:
+            act = QAction(modes.DEFAULT_MODES[mid]["name"], self, checkable=True)
             act.triggered.connect(lambda _=False, mid=mid: self.apply_mode(mid))
             m.addAction(act)
             self.tray_modes[mid] = act
@@ -353,29 +356,69 @@ class MainWindow(QMainWindow):
     def quit(self) -> None:
         self.overlay.stop()
         self.timer.stop()
-        if self._hotkeys_on:
-            hotkeys.unregister(int(self.winId()))
+        hotkeys.unregister(int(self.winId()))
         self.engine.stop()
         self.tray.hide()
         QApplication.quit()
 
     # --------------------------------------------------------------------- hotkeys + system --
     def update_hotkeys(self) -> None:
+        """Switch the shortcuts on as set now, and show them everywhere."""
         hwnd = int(self.winId())
-        if self._hotkeys_on:
-            hotkeys.unregister(hwnd)
-            self._hotkeys_on = False
+        hotkeys.unregister(hwnd)
         self.hotkeys_failed = []
         if self.engine.cfg.get("hotkeys_enabled", True):
-            self.hotkeys_failed = hotkeys.register(hwnd)
-            self._hotkeys_on = True
+            self.hotkeys_failed = hotkeys.register(hwnd, hotkeys.bindings(self.engine.cfg))
+        for mid, act in self.tray_modes.items():
+            keys = self.shortcut_text(f"mode:{mid}")
+            act.setText(modes.DEFAULT_MODES[mid]["name"] + (f"\t{keys}" if keys else ""))
+        self.home.refresh_shortcuts()
+        self.effects.refresh_shortcut()
+        self.settings.refresh_shortcuts()
 
-    def _hotkey(self, hid: int) -> None:
-        action = hotkeys.BY_ID.get(hid)
+    def shortcut_text(self, action: str) -> str:
+        """The keys that start this action, or "" if none work right now."""
+        if not self.engine.cfg.get("hotkeys_enabled", True) or action in self.hotkeys_failed:
+            return ""
+        return hotkeys.text(hotkeys.bindings(self.engine.cfg).get(action))
+
+    def shortcut_button(self, btn: QPushButton, action: str | None) -> None:
+        """Make this button show (and change) the shortcut of `action`; hidden if it can't have one."""
+        btn.setVisible(action in hotkeys.ACTIONS)
+        keys = self.shortcut_text(action) if action else ""
+        btn.setText(f"Shortcut: {keys}" if keys else "Add a shortcut…")
+        btn.setToolTip("Change or remove this keyboard shortcut." if keys else
+                       "Choose keys that switch all your lights to this, anywhere in Windows.")
+
+    def shortcut_is_free(self, keys: hotkeys.Keys) -> bool:
+        return hotkeys.is_free(int(self.winId()), keys)
+
+    def edit_shortcut(self, action: str | None = None) -> None:
+        """Ask for new keys. Meanwhile the shortcuts are off, so pressing one records it."""
+        hotkeys.unregister(int(self.winId()))
+        dlg = ShortcutDialog(self, action)
+        try:
+            saved = dlg.exec() == ShortcutDialog.Accepted
+        finally:
+            dlg.deleteLater()
+            self.update_hotkeys()
+        if saved:
+            self.set_shortcut(dlg.action, dlg.keys)
+
+    def set_shortcut(self, action: str, keys: hotkeys.Keys | None) -> None:
+        hotkeys.set_binding(self.engine.cfg, action, keys)
+        if keys:
+            self.engine.cfg["hotkeys_enabled"] = True
+        self.engine.save()
+        self.update_hotkeys()
+
+    def _hotkey(self, action: str | None) -> None:
         if not action:
             return
         if action.startswith("mode:"):
             self.apply_mode(action[5:])          # shortcuts switch all devices
+        elif action.startswith("effect:"):
+            self.apply_effect(action[7:])
         elif action == "toggle":
             self.set_power(not self.engine.cfg["power"])
         elif action in ("brighter", "dimmer"):
@@ -388,7 +431,7 @@ class MainWindow(QMainWindow):
             if bytes(event_type) == b"windows_generic_MSG":
                 msg = wintypes.MSG.from_address(int(message))
                 if msg.message == hotkeys.WM_HOTKEY:
-                    self._hotkey(int(msg.wParam))
+                    self._hotkey(hotkeys.action_for(self.engine.cfg, hotkeys.keys_from_message(int(msg.lParam))))
                     return True, 0
                 if msg.message == auto.WM_WTSSESSION_CHANGE:
                     if msg.wParam in (auto.WTS_SESSION_LOCK, auto.WTS_SESSION_UNLOCK):

@@ -11,7 +11,6 @@ import numpy as np
 from .. import modes
 from ..devices import SUPPORTED
 from ..effects import BY_NAME, Param
-from ..hotkeys import LABEL
 from . import theme
 from .preview import Preview
 from .swatch import swatch_pixmap
@@ -87,7 +86,7 @@ class HomePage(QWidget):
         bl.addWidget(self.bright_lbl)
         bl.addWidget(InfoButton("Overall brightness", "Dims or brightens all lights at once, whatever mode or effect "
                                 "is on. Each mode also has its own brightness under 'Adjust'.\n\n"
-                                "Shortcut: Ctrl+Alt+Up / Ctrl+Alt+Down."))
+                                "There are keyboard shortcuts for brighter and dimmer too: see Advanced → Settings."))
         bl.addSpacing(12)
         self.status = QLabel()
         self.status.setObjectName("chip")
@@ -136,10 +135,11 @@ class HomePage(QWidget):
         head.addWidget(self.section_title)
         head.addWidget(InfoButton("Quick modes and effects",
                                   "Page 1: Quick modes. One click sets everything (effect, brightness, smoothness, "
-                                  "keyboards). Shortcuts work anywhere: Ctrl+Alt+1 to 6.\n\n"
+                                  "keyboards).\n\n"
                                   "Slide to the next pages for Quick effects: a single color, breathing, rainbow, "
                                   "music and more.\n\nSlide with the ‹ › buttons, the dots, or the mouse wheel / "
-                                  "touchpad over the tiles. Whatever you pick can be changed under 'Adjust'."))
+                                  "touchpad over the tiles. Whatever you pick can be changed under 'Adjust'. There you can "
+                                  "also give it a keyboard shortcut that works anywhere in Windows."))
         head.addStretch(1)
         self.page_hint = label("", "muted")
         self.page_hint.setWordWrap(False)
@@ -165,7 +165,7 @@ class HomePage(QWidget):
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(12)
         for i, mid in enumerate(modes.ORDER):
-            t = ModeButton(mid, modes.DEFAULT_MODES[mid], LABEL[f"mode:{mid}"])
+            t = ModeButton(mid, modes.DEFAULT_MODES[mid])
             t.clicked.connect(lambda _=False, m=mid: app.apply_mode(m, self.keys()))
             grid.addWidget(t, i // 3, i % 3)
             self.tiles[mid] = t
@@ -205,7 +205,10 @@ class HomePage(QWidget):
         self.reset_btn = QPushButton("Reset this mode")
         self.reset_btn.setToolTip("Put this mode back to its original settings.")
         self.reset_btn.clicked.connect(self._reset)
+        self.key_btn = QPushButton("")
+        self.key_btn.clicked.connect(lambda: app.edit_shortcut(self._action()))
         rl = QHBoxLayout()
+        rl.addWidget(self.key_btn)
         rl.addStretch(1)
         rl.addWidget(self.reset_btn)
         self.adjust.lay.addLayout(rl)
@@ -279,6 +282,18 @@ class HomePage(QWidget):
         if len(names) == 1 and not any(self.engine.mode_for(k) for k in keys):
             return ("effect", names.pop())
         return ("mixed", None)
+
+    def _action(self) -> str | None:
+        """What a shortcut for the thing in the Adjust panel would do, e.g. "effect:Rain"."""
+        kind, ident = self._subject(self.keys())
+        return None if kind == "mixed" else f"{kind}:{ident}"
+
+    def refresh_shortcuts(self) -> None:
+        for m, t in self.tiles.items():
+            t.set_shortcut(self.app.shortcut_text(f"mode:{m}"))
+        for n, t in self.effect_tiles.items():
+            t.set_shortcut(self.app.shortcut_text(f"effect:{n}"))
+        self.app.shortcut_button(self.key_btn, self._action())
 
     def _who(self, keys) -> str:
         if len(keys) == len(self.engine.devices):
@@ -385,6 +400,7 @@ class HomePage(QWidget):
             self._build_adjust(subject, keys)
         else:                                # same thing, but a value may have been changed on another page
             self.form.set_values(self._values(subject, keys))
+        self.app.shortcut_button(self.key_btn, self._action())
 
     def tick(self) -> None:
         self.preview.update()

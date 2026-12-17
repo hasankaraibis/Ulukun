@@ -12,7 +12,7 @@ monitor and your RGB keyboards.
 - **23 effects**, from a single color to rainbows, rain, thunderstorms and music.
 - **One setup for everything, or one per device:** for example Cinema on the strip and a calm color on the keyboard.
 - **Shortcuts that work anywhere:** Ctrl+Alt+1 to 6 for the modes, Ctrl+Alt+L for on/off, Ctrl+Alt+↑/↓ for
-  brightness.
+  brightness. Change any of them, and give your favorite effects their own.
 - **Optional automation:** Cinema when a video goes fullscreen, lights off when the PC locks or sleeps, a calmer mode
   in the evening.
 - **Every setting has an ⓘ** that explains it in plain words.

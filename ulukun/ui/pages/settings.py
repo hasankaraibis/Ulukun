@@ -8,9 +8,9 @@ from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QMessageBox, QPushButton,
 
 from ... import __version__, autostart
 from ... import config as cfgmod
-from ...hotkeys import HOTKEYS
 from .. import theme
 from ...devices import SUPPORTED
+from ..shortcuts import ShortcutList
 from ..widgets import Card, InfoButton, ToggleSwitch, label
 
 CLOSE = [("tray", "Hide next to the clock (tray)"), ("minimize", "Minimize to the taskbar"),
@@ -71,17 +71,11 @@ class SettingsPage(QWidget):
         c = Card("Keyboard shortcuts", icon=theme.I_KEYBOARD)
         self.hk = ToggleSwitch(cfg["hotkeys_enabled"], app.accent)
         self.hk.toggled.connect(self._hotkeys)
-        _row(c, "Enable shortcuts", "These work anywhere in Windows, even when Ulukun is minimized.", self.hk)
-        names = {"toggle": "Lights on / off", "brighter": "Brighter", "dimmer": "Dimmer"}
-        from ...modes import DEFAULT_MODES
-        lines = []
-        for _hid, action, _vk, lbl in HOTKEYS:
-            what = DEFAULT_MODES[action[5:]]["name"] + " mode" if action.startswith("mode:") else names[action]
-            lines.append(f"<tr><td style='padding-right:24px'>{lbl}</td><td>{what}</td></tr>")
-        c.lay.addWidget(label("<table>" + "".join(lines) + "</table>", "muted"))
-        self.hk_warn = label("", "muted")
-        self.hk_warn.hide()
-        c.lay.addWidget(self.hk_warn)
+        _row(c, "Enable shortcuts", "These work anywhere in Windows, even when Ulukun is hidden, and always switch "
+             "all your lights.\n\nClick the keys of a shortcut to change them. With 'Add shortcut' any mode or effect "
+             "can have its own, for example Ctrl+Alt+R for Rain.", self.hk)
+        self.shortcuts = ShortcutList(app)
+        c.lay.addWidget(self.shortcuts)
         v.addWidget(c)
 
         # appearance
@@ -157,9 +151,10 @@ class SettingsPage(QWidget):
             self.autostart.update()
             QMessageBox.warning(self.window(), "Start with Windows", f"Couldn't change the startup setting: {e}")
             return
-    def tick(self) -> None:
-        failed = self.app.hotkeys_failed
-        txt = ("⚠ Already used by another app, so unavailable: " + ", ".join(failed)) \
-            if failed and self.engine.cfg["hotkeys_enabled"] else ""
-        self.hk_warn.setText(txt)
-        self.hk_warn.setVisible(bool(txt))
+
+    def refresh_shortcuts(self) -> None:
+        self.hk.blockSignals(True)
+        self.hk.setChecked(self.engine.cfg["hotkeys_enabled"])
+        self.hk.blockSignals(False)
+        self.hk.update()
+        self.shortcuts.refresh()

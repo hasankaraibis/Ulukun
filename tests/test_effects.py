@@ -315,8 +315,8 @@ def test_linked_devices_stay_in_step():
             if i == 3 * FPS and "speed" in a.v:     # Linked: both get the new speed at the same moment
                 a.v["speed"] = b.v["speed"] = 2.3
             out_a, out_b = a.render(Ctx(t), ga), b.render(Ctx(t), gb)
-            if E.name == "Thunderstorm" and float(np.asarray(out_a).max()) > 0.3:
-                break                                # compare during a flash
+            if E.name == "Thunderstorm" and i > FPS and float(np.asarray(out_a).max()) > 0.3:
+                break                                # compare during a flash that began when both were on
         diff = float(np.abs(np.asarray(out_a) - np.asarray(out_b)).max())
         if diff > 1e-3:
             problems.append(f"{E.name}: two linked devices differ by {diff:.3f}")

@@ -121,7 +121,12 @@ QListWidget::item:selected {{ background: {acc_dim}; border: 1px solid {accent};
 QMenu {{ background: {SURFACE2}; border: 1px solid {BORDER}; padding: 4px; border-radius: 8px; }}
 QMenu::item {{ padding: 6px 18px; border-radius: 6px; }}
 QMenu::item:selected {{ background: {acc_dim}; }}
-QMessageBox {{ background: {SURFACE}; }}
+QMessageBox, QDialog#shortcut {{ background: {SURFACE}; }}
+QPushButton:disabled {{ color: {mix(MUTED, BG, 0.45)}; }}
+QPushButton#primary:disabled {{ background: {SURFACE3}; color: {mix(MUTED, BG, 0.3)}; }}
+QLabel#keyfield {{ background: {BG}; border: 1px solid {BORDER}; border-radius: 12px; font-size: 17pt;
+                   font-weight: 600; }}
+QLabel#keyfield:focus {{ border: 2px solid {accent}; }}
 """
 
 

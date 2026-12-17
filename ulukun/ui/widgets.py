@@ -122,17 +122,22 @@ class ToggleSwitch(QAbstractButton):
 
 
 class ModeButton(QAbstractButton):
-    """Big Quick Mode tile: gradient, icon, name, description, hotkey hint."""
+    """Big Quick Mode tile: gradient, icon, name, description, shortcut."""
 
-    def __init__(self, mid: str, mode: dict, hotkey: str) -> None:
+    def __init__(self, mid: str, mode: dict) -> None:
         super().__init__()
-        self.mid, self.mode, self.hotkey = mid, mode, hotkey
+        self.mid, self.mode, self.shortcut = mid, mode, ""
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
         self.setMinimumSize(170, 118)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setToolTip(f"{mode['name']}: {mode['desc']}\nShortcut: {hotkey}")
         self._hover = False
+        self.set_shortcut("")
+
+    def set_shortcut(self, keys: str) -> None:
+        self.shortcut = keys
+        self.setToolTip(f"{self.mode['name']}: {self.mode['desc']}" + (f"\nShortcut: {keys}" if keys else ""))
+        self.update()
 
     def sizeHint(self) -> QSize:
         return QSize(200, 118)
@@ -174,7 +179,7 @@ class ModeButton(QAbstractButton):
         p.setPen(QColor(255, 255, 255, 215) if on else QColor(theme.MUTED))
         p.drawText(QRectF(16, 70, r.width() - 30, 40), Qt.AlignLeft | Qt.TextWordWrap, self.mode["desc"])
         p.setFont(theme.ui_font(7))
-        p.drawText(QRectF(r.width() - 110, 14, 96, 18), Qt.AlignRight | Qt.AlignVCenter, self.hotkey)
+        p.drawText(QRectF(r.width() - 130, 14, 116, 18), Qt.AlignRight | Qt.AlignVCenter, self.shortcut)
         if on:
             p.setFont(theme.ui_font(7, 700))
             p.drawText(QRectF(r.width() - 110, 32, 96, 16), Qt.AlignRight | Qt.AlignVCenter, "ACTIVE")
@@ -452,14 +457,18 @@ class BigEffectTile(QAbstractButton):
 
     def __init__(self, name: str, title: str, desc: str, pixmap) -> None:
         super().__init__()
-        self.name, self.title, self.desc, self.pm = name, title, desc, pixmap
+        self.name, self.title, self.desc, self.pm, self.shortcut = name, title, desc, pixmap, ""
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
         self.setMinimumSize(170, 118)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setToolTip(f"{title}: {desc}")
-        self.accent = "#7c5cff"
         self._hover = False
+        self.set_shortcut("")
+
+    def set_shortcut(self, keys: str) -> None:
+        self.shortcut = keys
+        self.setToolTip(f"{self.title}: {self.desc}" + (f"\nShortcut: {keys}" if keys else ""))
+        self.update()
 
     def sizeHint(self) -> QSize:
         return QSize(200, 118)
@@ -486,6 +495,15 @@ class BigEffectTile(QAbstractButton):
         p.setClipPath(path)
         p.drawPixmap(band.toRect(), self.pm)
         p.setClipping(False)
+        if self.shortcut:                                    # on a dark label, readable on any picture
+            p.setFont(theme.ui_font(7))
+            w = p.fontMetrics().horizontalAdvance(self.shortcut) + 14
+            tag = QRectF(band.right() - w - 6, band.top() + 6, w, 18)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 170))
+            p.drawRoundedRect(tag, 9, 9)
+            p.setPen(QColor("white"))
+            p.drawText(tag, Qt.AlignCenter, self.shortcut)
         p.setPen(QColor(theme.TEXT))
         p.setFont(theme.ui_font(12, 600))
         p.drawText(QRectF(16, 50, r.width() - 30, 24), Qt.AlignLeft | Qt.AlignVCenter, self.title)

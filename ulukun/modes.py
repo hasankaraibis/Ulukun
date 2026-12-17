@@ -13,7 +13,7 @@ from .effects import BY_NAME, SHARED_CAPTURE, Param
 SCREEN_SYNC = "Screen Sync"
 KEEP_KEYS = {"screen", *SHARED_CAPTURE}   # never stored in a mode: these belong to the one screen capture
 
-ORDER = ["cinema", "day", "rest", "gaming", "music", "focus"]   # Ctrl+Alt+1 ... 6
+ORDER = ["cinema", "day", "rest", "gaming", "music", "focus"]   # also Ctrl+Alt+1 ... 6
 
 DEFAULT_MODES: dict[str, dict] = {
     "cinema": dict(

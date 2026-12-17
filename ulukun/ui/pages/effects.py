@@ -85,6 +85,9 @@ class EffectsPage(QWidget):
                                     "picture it copies. The boxes are invisible to the capture.")
         self.overlay_btn.toggled.connect(app.toggle_overlay)
         btns.addWidget(self.overlay_btn)
+        self.key_btn = QPushButton("")
+        self.key_btn.clicked.connect(lambda: app.edit_shortcut(self._action()))
+        btns.addWidget(self.key_btn)
         btns.addStretch(1)
         self.side.lay.addLayout(btns)
         self.form = ParamForm()
@@ -134,6 +137,7 @@ class EffectsPage(QWidget):
         if "screen" in values:
             values["screen"] = self.engine.cfg["screen"]
         self.sync_overlay()
+        self.refresh_shortcut()
         sig = (name, tuple(keys), self.engine.mode_for(keys[0]), mixed)
         if sig == self._shown and not force:
             self.form.set_values(values)     # a value may have been changed on another page
@@ -154,6 +158,17 @@ class EffectsPage(QWidget):
             it = self.list.item(i)
             if it.data(Qt.UserRole) == name:
                 self.list.setCurrentItem(it)
+
+    def _action(self) -> str | None:
+        """What a shortcut for the shown effect would do: pick it, or the mode it is part of."""
+        keys = self.keys()
+        if not keys:
+            return None
+        mid = self.engine.mode_for(keys[0])
+        return f"mode:{mid}" if mid in modes.DEFAULT_MODES else f"effect:{self.engine.effect_name_for(keys[0])}"
+
+    def refresh_shortcut(self) -> None:
+        self.app.shortcut_button(self.key_btn, self._action())
 
     def sync_overlay(self) -> None:
         """The button shows whether the capture boxes are on the screen right now."""

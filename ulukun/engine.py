@@ -231,7 +231,10 @@ class Engine:
             self.cfg["effect_values"].setdefault(a["effect"], {})[pname] = value   # remembered for next time
 
     def set_device_brightness(self, key: str, b: float) -> None:
-        self.assignment(key)["brightness"] = float(b)
+        a = self.assignment(key)
+        a["brightness"] = float(b)
+        if a.get("mode") is None:
+            self.cfg["effect_brightness"][a["effect"]] = float(b)      # remembered for next time
 
     def _sync_sources(self, active: set[str]) -> None:
         """Start/stop screen & audio capture depending on which effects are visible."""

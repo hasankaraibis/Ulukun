@@ -13,7 +13,7 @@ PATH = Path.home() / ".ulukun" / "config.json"
 
 DEFAULTS = {
     "power": True,
-    "brightness": 1.0,            # overall dimmer for everything (slider at the top, Ctrl+Alt+Up/Down)
+    "brightness": 1.0,            # overall dimmer for everything (slider at the top)
     "fps": 60,
     # What each device shows. device key -> {"effect", "values", "brightness", "mode"}.
     # "mode" = Quick Mode id the device is in, or None for a hand-picked effect.
@@ -21,6 +21,7 @@ DEFAULTS = {
     "linked": True,               # True: every choice applies to all devices together
     "screen": "",                 # monitor that Screen Sync copies (label from screen.list_outputs)
     "effect_values": {},          # effect name -> last used {param: value} (start values for quick effects)
+    "effect_brightness": {},      # effect name -> last used brightness
     "device_enabled": {},         # device key -> bool
     "device_tuning": {},          # device key -> {"gamma":..,"r":..,"g":..,"b":..,"brightness":..,"warmth":..}
     "strip_layouts": {},          # strip serial -> LED counts etc. (serial_strip.DEFAULT_LAYOUT); missing = not set up
@@ -30,6 +31,7 @@ DEFAULTS = {
     "ui_view": "basic",           # "basic" | "advanced"
     "modes": {},                  # mode id -> user's adjusted copy (see modes.py)
     "hotkeys_enabled": True,
+    "hotkeys": {},                # only changed shortcuts: action -> [modifiers, key] or null (see hotkeys.py)
     "close_behavior": "tray",     # "tray" (next to the clock) | "minimize" (taskbar) | "quit"
     "tray_hint_shown": False,     # the "still running next to the clock" note, shown once ever
     "start_minimized": True,      # when started with Windows

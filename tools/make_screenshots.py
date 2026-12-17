@@ -22,7 +22,7 @@ from ulukun.devices.ite8291 import FourZoneKeyboard  # noqa: E402
 from ulukun.devices.serial_strip import DEFAULT_LAYOUT, SerialStrip  # noqa: E402
 
 config.PATH = Path(tempfile.mkdtemp()) / "config.json"
-hotkeys.register = lambda hwnd: []
+hotkeys.register = lambda hwnd, active: []
 
 
 def picture() -> np.ndarray:
