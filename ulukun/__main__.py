@@ -33,7 +33,7 @@ def self_check() -> int:
     log = logging.getLogger("ulukun.check")
     bad = 0
     from .devices.family import FAMILIES
-    for name in ("numpy", "cv2", "dxcam", "dxcam.processor.cv2_processor", "hid", "serial.tools.list_ports",
+    for name in ("numpy", "dxcam", "dxcam.processor.cv2_processor", "hid", "serial.tools.list_ports",
                  "pyaudiowpatch", "PySide6.QtWidgets", "PySide6.QtNetwork", "ulukun.ui.window", "ulukun.ui.add_light",
                  "ulukun.control", "ulukun.claude", "ulukun.secret", "bleak.backends.winrt.client", "bleak.backends.winrt.scanner",
                  *(f"ulukun.devices.{f}" for f in FAMILIES)):
@@ -54,8 +54,10 @@ def self_check() -> int:
             log.error("missing: %s", f)
     try:                              # a build server has no screen, so this only informs
         import dxcam
+        from .screen import PixelPicker
         cam = dxcam.create(output_color="RGB")
-        frame = cam.grab()
+        cam._processor = PixelPicker()
+        frame = cam.grab_view()
         log.info("screen capture: %s", "no new picture" if frame is None else frame.shape)
         cam.release()
     except Exception as e:

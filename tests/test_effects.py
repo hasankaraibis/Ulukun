@@ -414,6 +414,89 @@ def test_render_loop_survives_errors():
     assert shown == {"strip", "kb1", "kb2"}, "no colors after the error went away"
 
 
+# 11) Ulukun must not tire the PC -------------------------------------------------------------------------
+def _pictures(eng, seconds=0.6):
+    import time
+    n, old = [0], eng.render_once
+
+    def count(*a):
+        n[0] += 1
+        old(*a)
+    eng.render_once = count
+    time.sleep(seconds)
+    eng.render_once = old
+    return n[0] / seconds
+
+
+def test_steady_lights_let_the_pc_rest():
+    import time
+    from ulukun import engine as engine_mod
+    eng = _fake_engine()
+    eng._sync_sources = lambda active: None
+    for k in eng.geo:
+        eng.assign(k, "Solid Color", {"color1": "#ff0000"})
+    eng.start()
+    try:
+        time.sleep(engine_mod.REST_AFTER + 0.4)
+        n = _pictures(eng)
+        assert 4 <= n <= 14, f"{n:.0f} pictures a second for a light that doesn't change"
+        eng.assign("strip", "Solid Color", {"color1": "#00ff00"})
+        time.sleep(0.09)
+        assert eng._sent["strip"][0].tolist()[0] == 0, "a new color takes too long after a rest"
+        time.sleep(engine_mod.REST_AFTER + 0.3)
+        for k in eng.geo:
+            eng.assign(k, "Rainbow River", {})
+        time.sleep(0.3)
+        assert _pictures(eng) > 15, "a moving effect is slowed down"
+    finally:
+        eng.stop()
+
+
+def test_a_new_picture_ends_the_rest():
+    import time
+    from ulukun import engine as engine_mod
+    eng = _fake_engine()
+    eng._sync_sources = lambda active: None
+    for k in eng.geo:
+        eng.assign(k, "Screen Sync", {"smoothing_ms": 0})
+    eng.screen._process(np.full((1080, 1920, 3), 200, np.uint8))
+    eng.start()
+    try:
+        time.sleep(engine_mod.REST_AFTER + 0.4)
+        before, frame = eng._sent["strip"].copy(), eng.screen.frame_id
+        eng.screen._process(np.full((1080, 1920, 3), 200, np.uint8))
+        assert eng.screen.frame_id == frame, "the same picture is worked out again"
+        eng._wake.clear()
+        eng.screen._process(np.full((1080, 1920, 3), 90, np.uint8))
+        assert eng._wake.is_set()
+        time.sleep(0.09)
+        assert not np.array_equal(before, eng._sent["strip"]), "the lights are late when the picture changes"
+    finally:
+        eng.stop()
+
+
+def test_pixels_are_read_like_the_screen_shows_them():
+    import ctypes
+    from types import SimpleNamespace
+
+    from ulukun.screen import PixelPicker
+    rng = np.random.default_rng(1)
+    shown = np.kron(rng.integers(0, 255, (6, 8, 3), np.uint8), np.ones((180, 240, 1), np.uint8))    # 1080 x 1920, RGB
+    for angle, turns in ((0, 0), (90, 1), (180, 2), (270, 3)):
+        kept = np.rot90(shown, turns)                                     # how the graphics card keeps a turned screen
+        rows, cols = kept.shape[:2]
+        raw = np.zeros((rows, cols + 32, 4), np.uint8)                    # with some unused bytes after every row
+        raw[:, :cols, :3] = kept[..., ::-1]
+        rect = SimpleNamespace(Pitch=(cols + 32) * 4, pBits=raw.ctypes.data_as(ctypes.POINTER(ctypes.c_byte)))
+        small = PixelPicker().process(rect, 1920, 1080, None, angle)
+        h, w = small.shape[:2]
+        assert h == 120 and abs(w - 214) <= 1, small.shape
+        for y in range(6):
+            for x in range(8):
+                got = small[int((y + 0.5) * h / 6), int((x + 0.5) * w / 8)]
+                assert np.array_equal(got, shown[y * 180 + 90, x * 240 + 120]), (angle, y, x)
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in list(globals().items()):

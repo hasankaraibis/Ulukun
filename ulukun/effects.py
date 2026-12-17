@@ -54,6 +54,7 @@ class Effect:
     params: list[Param] = []
     uses_screen = False
     uses_audio = False
+    still = False             # True: shows the same until a setting (or the screen) changes
     independent = False       # True: random, and each device does its own thing (stars, raindrops)
 
     def __init__(self, values: dict | None = None) -> None:
@@ -132,6 +133,7 @@ COLOR2 = Param("color2", "Second color", "color", "#0066ff")
 # ---------------------------------------------------------------- basic ----
 class Off(Effect):
     name = "Off"
+    still = True
 
     def render(self, ctx, geo):
         return np.zeros((len(geo.u), 3), np.float32)
@@ -139,6 +141,7 @@ class Off(Effect):
 
 class SolidColor(Effect):
     name = "Solid Color"
+    still = True
     params = [Param("color1", "Color", "color", "#ff5500")]
 
     def render(self, ctx, geo):
@@ -461,7 +464,7 @@ class MusicPulse(Effect):
 class ScreenSync(Effect):
     name = "Screen Sync"
     category = "Screen"
-    uses_screen = True
+    uses_screen = still = True
     description = ("Copies the colors at the edges of your screen onto the lights behind it, so the picture seems "
                    "to extend onto the wall. Black bars of movies are detected and skipped automatically.")
     params = [

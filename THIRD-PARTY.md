@@ -8,7 +8,6 @@ installed app.
 | [Python](https://www.python.org) | runs the app | PSF-2.0 |
 | [PySide6 / Qt](https://www.qt.io/qt-for-python) | window and tray icon | LGPL-3.0 / GPL-3.0 |
 | [NumPy](https://numpy.org) | color math | BSD-3-Clause |
-| [OpenCV](https://opencv.org) | image conversion | Apache-2.0 |
 | [dxcam](https://github.com/ra1nty/DXcam) | screen capture | MIT |
 | [comtypes](https://github.com/enthought/comtypes) | used by dxcam | MIT |
 | [PyAudioWPatch](https://github.com/s0d3s/PyAudioWPatch) | listens to what the PC plays | Apache-2.0 |

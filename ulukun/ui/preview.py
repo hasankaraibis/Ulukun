@@ -26,7 +26,7 @@ def app_icon(on: bool = True) -> QIcon:
 
 
 def _qc(c, alpha: int = 255) -> QColor:
-    q = QColor(*[int(v * 255) for v in np.clip(c, 0, 1)])
+    q = QColor(*[min(255, max(0, int(v * 255))) for v in c])
     q.setAlpha(alpha)
     return q
 
@@ -48,6 +48,20 @@ class Preview(QWidget):
         super().__init__()
         self.engine = engine
         self.setMinimumHeight(min_h)
+        self._seen = None
+
+    def refresh(self) -> None:
+        """Draw again if it would look different now."""
+        e, c = self.engine, self.engine.screen.crop
+        now = [e.screen.running, c.top, c.left, e.screen._shape]
+        for d in e.devices:
+            k = d.info.key
+            name = e.effect_name_for(k)
+            v = e.device_effect(k).v if name == SCREEN_SYNC else {}
+            now.append((k, d.info.name, name, id(d.leds), v.get("depth"), v.get("spread"), (self._colors(d) * 255).astype(np.uint8).tobytes()))
+        if now != self._seen:
+            self._seen = now
+            self.update()
 
     def _sorted(self) -> tuple[list, dict[str, list], list]:
         """(strips round the screen, lamps by the side they stand on, everything else)"""
@@ -64,11 +78,11 @@ class Preview(QWidget):
 
     def _colors(self, d) -> np.ndarray:
         cols = self.engine.last_colors.get(d.info.key)
-        return cols if cols is not None and len(cols) == len(d.leds) else np.zeros((len(d.leds), 3))
+        return np.clip(cols, 0, 1) if cols is not None and len(cols) == len(d.leds) else np.zeros((len(d.leds), 3))
 
     @staticmethod
     def _glow(p, x: float, y: float, c, size: float = 26) -> None:
-        if float(np.max(c)) >= 0.08:
+        if max(c) >= 0.08:
             p.setPen(Qt.NoPen)
             p.setBrush(_qc(c, 38))
             p.drawEllipse(QRectF(x - size, y - size, 2 * size, 2 * size))
@@ -82,7 +96,7 @@ class Preview(QWidget):
             p.setBrush(_qc(cols[0]))
             p.drawEllipse(QRectF(x - 9, y - 9, 18, 18))
             return
-        for led, c in zip(d.leds, cols):
+        for led, c in zip(d.leds, cols.tolist()):
             at = (led.y if upright else led.x) - 0.5
             size = long / max(4, min(n, 12)) + 1
             p.setPen(Qt.NoPen)
@@ -113,7 +127,7 @@ class Preview(QWidget):
         sx, sy = left + (avail_w - sw) / 2, above + (H - above - below - sh) / 2
         # wall glow: blurred-ish halo from the strip colors
         for d in strips:
-            for led, c in zip(d.leds, self._colors(d)):
+            for led, c in zip(d.leds, self._colors(d).tolist()):
                 self._glow(p, sx + led.sx * sw, sy + led.sy * sh, c)
         # the screen
         p.setPen(QPen(QColor(theme.BORDER), 1))
@@ -126,7 +140,7 @@ class Preview(QWidget):
                 p.setPen(QColor(theme.MUTED))
                 p.drawText(QRectF(sx, sy, sw, sh), Qt.AlignCenter, "black bars detected")
         for d in strips:
-            cols = self._colors(d)
+            cols = self._colors(d).tolist()
             if self.engine.effect_name_for(d.info.key) == SCREEN_SYNC:
                 rects, _pic = capture_regions(self.engine, d)
                 if rects is not None:   # faint boxes: the screen area each LED copies
@@ -174,7 +188,7 @@ class Preview(QWidget):
             gap = 4 if n <= 8 else 0
             zw = (side_w - 8 - gap * (n - 1)) / n
             p.setPen(Qt.NoPen)
-            for i, c in enumerate(some):
+            for i, c in enumerate(some.tolist()):
                 p.setBrush(_qc(c))
                 p.drawRoundedRect(QRectF(ox + 4 + i * (zw + gap), oy + 22, zw + (0 if gap else 0.6), bh - 8), *((4, 4) if gap else (0, 0)))
             oy += bh + 30

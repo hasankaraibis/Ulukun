@@ -70,6 +70,8 @@ PLACE_PARAMS = [
           help="Lights with several colors in a row have a beginning and an end. Tell Ulukun where the first color is and "
                "which way it goes, so the colors match the picture. If they are upside down, pick the opposite."),
 ]
+REST_AFTER = 0.5         # seconds without any change until the render loop slows down
+REST_STEP = 0.1          # ... to one picture per this many seconds
 SIDE_COLORS = {"left": (1, 0, 0), "top": (0, 1, 0), "right": (0, 0, 1), "bottom": (1, 0.75, 0)}
 
 
@@ -105,6 +107,10 @@ class Engine:
         self.test_layout: set[str] = set()           # strips showing one color per side for the LED layout
         self.auto_off_reasons: set[str] = set()      # "lock" / "sleep" / "monitor": lights off by automation
         self._blink: dict[str, float] = {}           # devices that flash so the user can find them -> until when
+        self._wake = threading.Event()               # something changed: stop resting
+        self._sent: dict[str, np.ndarray] = {}       # what each device was told to show last
+        self._still_since: float | None = None       # since when nothing has changed; None = something is moving
+        self.screen.on_frame = self._wake.set
 
     # ------------------------------------------------------------ devices --
     def scan(self) -> None:
@@ -230,6 +236,7 @@ class Engine:
     def blink(self, key: str, seconds: float = 4.0) -> None:
         """Flash one light, so the user can see which one it is."""
         self._blink[key] = time.monotonic() + seconds
+        self._wake.set()
 
     # ---------------------------------------------------------- LED layout --
     def layout(self, key: str) -> dict | None:
@@ -323,6 +330,7 @@ class Engine:
                         inst.v[p.key] = vals.get(p.key, p.default)
             else:
                 self.dev_effects.pop(key, None)
+        self._wake.set()
 
     def set_device_param(self, key: str, pname: str, value) -> None:
         with self._lock:
@@ -343,10 +351,12 @@ class Engine:
                     inst.v[pname] = value
             self.device_effect(key).v[pname] = value
             self.cfg["effect_values"].setdefault(a["effect"], {})[pname] = value   # remembered for next time
+        self._wake.set()
 
     def set_device_brightness(self, key: str, b: float) -> None:
         a = self.assignment(key)
         a["brightness"] = float(b)
+        self._wake.set()
         if a.get("mode") is None:
             self.cfg["effect_brightness"][a["effect"]] = float(b)      # remembered for next time
 
@@ -415,6 +425,7 @@ class Engine:
         self.save()
 
     def save(self) -> None:
+        self._wake.set()
         try:
             cfgmod.save(self.cfg)
         except OSError:
@@ -422,10 +433,12 @@ class Engine:
 
     def _loop(self) -> None:
         t0 = last = time.perf_counter()
-        frames, t_count = 0, t0
+        frames, t_count, woken = 0, t0, False
         while self._running:
+            self._wake.clear()
+            self.screen.fps = min(60, self.cfg["fps"])
             now = time.perf_counter()
-            dt, last = min(0.1, now - last), now
+            dt, last = min(1.0 / self.cfg["fps"] if woken else 0.1, now - last), now     # (fades start gently after a rest)
             try:
                 self.render_once(now - t0, dt)
             except Exception as e:                # keep the lights running; log each new problem once
@@ -438,6 +451,9 @@ class Engine:
             spare = 1.0 / self.cfg["fps"] - (time.perf_counter() - now)
             if spare > 0:
                 time.sleep(spare)
+            still = self._still_since
+            # a steady light needs no 60 pictures a second. The few that remain keep the lights from timing out
+            woken = still is not None and now - still >= REST_AFTER and self._wake.wait(REST_STEP)
 
     def render_once(self, t: float, dt: float) -> None:
         """Compute one frame for every device and send it."""
@@ -450,6 +466,7 @@ class Engine:
             owners = [d.info.key for d in sorted(shown, key=lambda d: d.info.kind != "LED Strip")
                       if self.effect_name_for(d.info.key) == SCREEN_SYNC]
             ctx.capture_owner = owners[0] if owners else None
+            moving = not all(self.device_effect(d.info.key).still for d in shown)
             for d in self.devices:
                 key = d.info.key
                 if self.geo[key].leds is not d.leds:           # the light turned out to have more or fewer LEDs
@@ -476,7 +493,14 @@ class Engine:
                         d.last_error = msg
                         out = np.zeros((len(d.leds), 3), np.float32)
                 self.last_colors[key] = out
-                d.write(self._finish(key, out, key in self.test_white or key in self.test_layout or key in self._blink))
+                done = self._finish(key, out, key in self.test_white or key in self.test_layout or key in self._blink)
+                if not np.array_equal(done, self._sent.get(key)):
+                    moving, self._sent[key] = True, done
+                d.write(done)
+            if moving:
+                self._still_since = None
+            elif self._still_since is None:
+                self._still_since = time.perf_counter()
 
     def _finish(self, key: str, rgb: np.ndarray, white_test: bool = False) -> np.ndarray:
         tn = self.tuning(key)

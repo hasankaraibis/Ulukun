@@ -415,7 +415,7 @@ class HomePage(QWidget):
         self.app.shortcut_button(self.key_btn, self._action())
 
     def tick(self) -> None:
-        self.preview.update()
+        self.preview.refresh()
         e = self.engine
         for k, b in self.chips.items():             # chip dot = the device's current average color
             cols = e.last_colors.get(k)

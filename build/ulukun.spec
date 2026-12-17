@@ -25,7 +25,7 @@ def info(description):
 
 # the license texts of everything that gets packaged
 licenses = [(str(Path(sys.base_prefix) / "LICENSE.txt"), "licenses/Python")]
-for name in ("PySide6_Essentials", "shiboken6", "numpy", "opencv-python-headless", "dxcam", "comtypes", "PyAudioWPatch",
+for name in ("PySide6_Essentials", "shiboken6", "numpy", "dxcam", "comtypes", "PyAudioWPatch",
              "pyserial", "hidapi", "bleak", "winrt-runtime"):
     dist = importlib.metadata.distribution(name)
     for f in dist.files or []:
@@ -37,14 +37,14 @@ a = Analysis(
     pathex=[str(ROOT)],
     datas=[(str(ROOT / "assets" / "ulukun.ico"), "assets"), (str(ROOT / "assets" / "down.png"), "assets"), (str(ROOT / "LICENSE"), "."),
            (str(ROOT / "THIRD-PARTY.md"), "."), *licenses],
-    # dxcam loads cv2 by name, and Ulukun its drivers; bleak picks its Windows part while running
-    hiddenimports=["cv2", *collect_submodules("dxcam"), *collect_submodules("ulukun"), *collect_submodules("bleak.backends.winrt"),
+    # Ulukun loads its drivers by name; bleak picks its Windows part while running
+    hiddenimports=[*collect_submodules("dxcam"), *collect_submodules("ulukun"), *collect_submodules("bleak.backends.winrt"),
                    *collect_submodules("winrt")],
-    excludes=["tkinter", "unittest", "pydoc", "PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtOpenGL", "PySide6.QtSvg",
+    excludes=["cv2", "tkinter", "unittest", "pydoc", "PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtOpenGL", "PySide6.QtSvg",
               "PySide6.QtPdf", "PySide6.QtTest"],
 )
-# parts of Qt and OpenCV that Ulukun doesn't use
-DROP = re.compile(r"opengl32sw|opencv_videoio_ffmpeg|Qt6(Quick|Qml|Pdf|Svg|VirtualKeyboard|OpenGL)|translations[\\/]", re.I)
+# parts of Qt that Ulukun doesn't use
+DROP = re.compile(r"opengl32sw|Qt6(Quick|Qml|Pdf|Svg|VirtualKeyboard|OpenGL)|translations[\\/]", re.I)
 a.binaries = [b for b in a.binaries if not DROP.search(b[0])]
 a.datas = [d for d in a.datas if not DROP.search(d[0])]
 exe = EXE(PYZ(a.pure), a.scripts, exclude_binaries=True, name="Ulukun", console=False, upx=False,

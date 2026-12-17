@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from ctypes import wintypes
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QMainWindow, QMenu, QMessageBox,
                                QPushButton, QScrollArea, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
@@ -24,6 +24,8 @@ from .widgets import Segmented, ToggleSwitch, glyph, guard_wheel, label
 
 NAV = [("Home", theme.I_HOME), ("Effects", theme.I_EFFECTS), ("Devices", theme.I_DEVICES),
        ("Automation", theme.I_AUTO), ("Settings", theme.I_SETTINGS)]
+
+IN_FRONT, IN_BACKGROUND = 40, 100         # milliseconds between two looks at the lights; slower while you use another window
 
 
 class MainWindow(QMainWindow):
@@ -126,7 +128,7 @@ class MainWindow(QMainWindow):
         self.refresh_all()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
-        self.timer.start(40)
+        self.timer.start(IN_BACKGROUND)
 
     # --------------------------------------------------------------------------------- helpers --
     def _glyph_icon(self, ch: str):
@@ -319,6 +321,11 @@ class MainWindow(QMainWindow):
             mid = modes.common_mode(self.engine)
             for m, a in self.tray_modes.items():
                 a.setChecked(m == mid)
+
+    def changeEvent(self, e) -> None:
+        super().changeEvent(e)
+        if e.type() == QEvent.ActivationChange and hasattr(self, "timer"):
+            self.timer.setInterval(IN_FRONT if self.isActiveWindow() else IN_BACKGROUND)
 
     def tick(self) -> None:
         for action in self.engine.presses():         # a Hue switch on the wall
