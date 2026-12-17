@@ -9,12 +9,11 @@ from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QPushBut
 import numpy as np
 
 from .. import modes
-from ..devices import SUPPORTED
 from ..effects import BY_NAME, Param
 from . import theme
 from .preview import Preview
 from .swatch import swatch_pixmap
-from .widgets import (BigEffectTile, Card, Dots, InfoButton, ModeButton, Pager, ParamForm, Segmented, ToggleSwitch,
+from .widgets import (BigEffectTile, Card, Dots, HScroll, InfoButton, ModeButton, Pager, ParamForm, Segmented, ToggleSwitch,
                       glyph, label)
 
 # (effect, tile title, short description) — shown after the Quick Modes in the same slider
@@ -118,13 +117,24 @@ class HomePage(QWidget):
         self.link.changed.connect(lambda v: app.set_linked(v == "Linked"))
         dev.addWidget(self.link)
         dev.addSpacing(10)
-        self.chips_box = QHBoxLayout()
+        inner = QWidget()
+        self.chips_box = QHBoxLayout(inner)
+        self.chips_box.setContentsMargins(0, 0, 0, 0)
         self.chips_box.setSpacing(8)
-        dev.addLayout(self.chips_box)
+        self.chips_area = HScroll()                  # many lights: scroll sideways with the mouse wheel
+        self.chips_area.setWidgetResizable(True)
+        self.chips_area.setFixedHeight(38)
+        self.chips_area.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.chips_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.chips_area.setWidget(inner)
+        dev.addWidget(self.chips_area, 1)
         self.link_hint = label("", "muted")
         self.link_hint.setWordWrap(False)
         dev.addWidget(self.link_hint)
-        dev.addStretch(1)
+        add = QPushButton("Add a light")
+        add.setToolTip("Wi-Fi and Bluetooth lights, Philips Hue, Home Assistant, PC parts and more.")
+        add.clicked.connect(app.add_light)
+        dev.addWidget(add)
         v.addLayout(dev)
         self.chips: dict[str, QPushButton] = {}
         self._chip_cols: dict[str, tuple] = {}
@@ -246,6 +256,7 @@ class HomePage(QWidget):
             b.clicked.connect(lambda _=False, k=d.info.key: self.select(k))
             self.chips_box.addWidget(b)
             self.chips[d.info.key] = b
+        self.chips_box.addStretch(1)
 
     def select(self, key: str) -> None:
         self.sel = key
@@ -310,7 +321,7 @@ class HomePage(QWidget):
         kind, ident = subject
         if kind == "mode":
             m = modes.get_mode(self.engine.cfg, ident)
-            return {p.key: modes.get_value(m, p.key, p.default) for p in modes.ADJUST[ident]}
+            return {p.key: modes.get_value(m, p.key, p.default) for p in modes.adjustable(self.engine, ident)}
         if kind == "effect":
             return {**self.engine.device_effect(keys[0]).v,
                     "__brightness": self.engine.assignment(keys[0]).get("brightness", 1.0)}
@@ -327,7 +338,7 @@ class HomePage(QWidget):
             also = self._also(subject, keys)
             self.adjust_sub.setText(f"Showing on {self._who(keys)}. Changes are saved into this mode"
                                     + (f", so {self._who(also)} will change too." if also else "."))
-            self.form.build(modes.ADJUST[ident], values, lambda path, val, mid=ident: modes.adjust(self.engine, mid, path, val))
+            self.form.build(modes.adjustable(self.engine, ident), values, lambda path, val, mid=ident: modes.adjust(self.engine, mid, path, val))
         elif kind == "effect":
             eff = self.engine.device_effect(keys[0])
             self.adjust_title.setText(f"Adjust {ident}")
@@ -357,9 +368,9 @@ class HomePage(QWidget):
         if e.problems:
             text, btn, action = "\n".join(e.problems), "Rescan", lambda: self.app.rescan(forget=True)
         elif not e.devices:
-            text = ("No supported lights found. Plug them in, then press Rescan. Ulukun works with:\n"
-                    + "\n".join(f"• {x}" for x in SUPPORTED))
-            btn, action = "Rescan", lambda: self.app.rescan(forget=True)
+            text = ("No lights yet. Click 'Add a light' for Wi-Fi and Bluetooth lights, Philips Hue and many others.\n"
+                    "USB strips and keyboards that Ulukun knows appear by themselves when you plug them in.")
+            btn, action = "Add a light", self.app.add_light
         elif unset:
             text = ("Your LED strip isn't set up yet, so its colors may not line up with the screen. "
                     "Tell Ulukun how many LEDs are on each side; it takes a minute.")
@@ -394,7 +405,8 @@ class HomePage(QWidget):
             t.setChecked(subject == ("mode", m))
         for n, t in self.effect_tiles.items():
             t.setChecked(subject == ("effect", n))
-        sig = (subject, tuple(keys), tuple(self._also(subject, keys)))
+        kinds = tuple(sorted({d.info.kind for d in self.engine.devices}))            # a first lamp brings its own slider
+        sig = (subject, tuple(keys), tuple(self._also(subject, keys)), kinds)
         if sig != self._shown:
             self._shown = sig
             self._build_adjust(subject, keys)
@@ -420,7 +432,9 @@ class HomePage(QWidget):
             txt = "No devices found"
         elif errs:
             txt = f"{n - len(errs)} of {n} devices OK"
+        elif any(d.connecting for d in e.devices):
+            txt = "Connecting …"
         else:
             off = sum(not e.device_enabled(d.info.key) for d in e.devices)
-            txt = f"{modes.label_for(e)} · {n} devices connected" + (f", {off} switched off" if off else "")
+            txt = f"{modes.label_for(e)} · {n} device{'s' if n != 1 else ''} connected" + (f", {off} switched off" if off else "")
         self.status.setText(txt)

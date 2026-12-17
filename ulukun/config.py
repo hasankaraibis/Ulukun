@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 
 from .automation_defaults import AUTOMATION_DEFAULTS
@@ -24,7 +25,11 @@ DEFAULTS = {
     "effect_brightness": {},      # effect name -> last used brightness
     "device_enabled": {},         # device key -> bool
     "device_tuning": {},          # device key -> {"gamma":..,"r":..,"g":..,"b":..,"brightness":..,"warmth":..}
-    "strip_layouts": {},          # strip serial -> LED counts etc. (serial_strip.DEFAULT_LAYOUT); missing = not set up
+    "strip_layouts": {},          # strip serial -> LED counts etc. (place.DEFAULT_LAYOUT); missing = not set up
+    "lights": [],                 # lights the user added (Wi-Fi, Bluetooth, ...): see devices/family.py
+    "hubs": {},                   # what they are reached through: a Hue Bridge, Home Assistant, OpenRGB
+    "places": {},                 # device key -> where it stands in the room (place.py)
+    "lamps_on_quit": "restore",   # when Ulukun closes, lamps go: "restore" (as before) | "dark" | "keep"
     "serial_ports": {},           # {"strips": [..], "other": [..]}: USB serial devices already asked once
     "enable_g213": True,
     "enable_ite8291": True,
@@ -57,7 +62,15 @@ def load() -> dict:
 
 
 def save(cfg: dict) -> None:
+    for _ in range(20):
+        try:
+            text = json.dumps(cfg, indent=2)
+            break
+        except RuntimeError:                 # a light that is just connecting added something to its entry: once more
+            time.sleep(0.005)
+    else:
+        return
     PATH.parent.mkdir(parents=True, exist_ok=True)
     tmp = PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cfg, indent=2), "utf-8")
+    tmp.write_text(text, "utf-8")
     os.replace(tmp, PATH)

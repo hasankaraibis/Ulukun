@@ -26,7 +26,7 @@ def info(description):
 # the license texts of everything that gets packaged
 licenses = [(str(Path(sys.base_prefix) / "LICENSE.txt"), "licenses/Python")]
 for name in ("PySide6_Essentials", "shiboken6", "numpy", "opencv-python-headless", "dxcam", "comtypes", "PyAudioWPatch",
-             "pyserial", "hidapi"):
+             "pyserial", "hidapi", "bleak", "winrt-runtime"):
     dist = importlib.metadata.distribution(name)
     for f in dist.files or []:
         if re.search(r"dist-info.*(LICEN[SC]E|COPYING|METADATA)", str(f), re.I):
@@ -35,9 +35,11 @@ for name in ("PySide6_Essentials", "shiboken6", "numpy", "opencv-python-headless
 a = Analysis(
     [str(ROOT / "run_ulukun.pyw")],
     pathex=[str(ROOT)],
-    datas=[(str(ROOT / "assets" / "ulukun.ico"), "assets"), (str(ROOT / "LICENSE"), "."),
+    datas=[(str(ROOT / "assets" / "ulukun.ico"), "assets"), (str(ROOT / "assets" / "down.png"), "assets"), (str(ROOT / "LICENSE"), "."),
            (str(ROOT / "THIRD-PARTY.md"), "."), *licenses],
-    hiddenimports=["cv2", *collect_submodules("dxcam"), *collect_submodules("ulukun")],   # dxcam loads cv2 by name
+    # dxcam loads cv2 by name, and Ulukun its drivers; bleak picks its Windows part while running
+    hiddenimports=["cv2", *collect_submodules("dxcam"), *collect_submodules("ulukun"), *collect_submodules("bleak.backends.winrt"),
+                   *collect_submodules("winrt")],
     excludes=["tkinter", "unittest", "pydoc", "PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtOpenGL", "PySide6.QtSvg",
               "PySide6.QtPdf", "PySide6.QtTest"],
 )

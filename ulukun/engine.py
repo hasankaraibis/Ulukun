@@ -16,8 +16,10 @@ import numpy as np
 
 from . import config as cfgmod
 from .audio import AudioAnalyzer
-from .devices import Device, discover
-from .devices.serial_strip import CORNERS, DIRECTIONS, MAX_PER_SIDE, SerialStrip, clean_layout
+from .devices import Device, PlacedDevice, discover, open_light
+from .devices.family import family
+from .devices.place import AROUND, CORNERS, DIRECTIONS, MAX_PER_SIDE, PLACES, RUNS, clean_layout
+from .devices.serial_strip import SerialStrip
 from .effects import BY_NAME, SCREENS, SHARED_CAPTURE, Effect, Geo, Param
 from .screen import ScreenSampler
 
@@ -59,6 +61,15 @@ LAYOUT_PARAMS = [
           help="Which way the strip goes from the first LED, seen from the front. Clockwise = up the left side, "
                "along the top, down the right side."),
 ]
+PLACE_PARAMS = [
+    Param("place", "Where is it?", "choice", PLACES[-1], choices=PLACES,
+          help="Where this light stands when you look at your monitor from the front. With Screen Sync (Cinema and Gaming) "
+               "it copies that part of the picture: a lamp on the left follows the left edge. 'Behind the screen' and "
+               "'Somewhere in the room' follow the mood of the whole picture."),
+    Param("runs", "It goes from", "choice", RUNS[0], choices=RUNS,
+          help="Lights with several colors in a row have a beginning and an end. Tell Ulukun where the first color is and "
+               "which way it goes, so the colors match the picture. If they are upside down, pick the opposite."),
+]
 SIDE_COLORS = {"left": (1, 0, 0), "top": (0, 1, 0), "right": (0, 0, 1), "bottom": (1, 0.75, 0)}
 
 
@@ -93,21 +104,29 @@ class Engine:
         self.test_white: set[str] = set()            # devices showing plain white for white-balance tuning
         self.test_layout: set[str] = set()           # strips showing one color per side for the LED layout
         self.auto_off_reasons: set[str] = set()      # "lock" / "sleep" / "monitor": lights off by automation
+        self._blink: dict[str, float] = {}           # devices that flash so the user can find them -> until when
 
     # ------------------------------------------------------------ devices --
     def scan(self) -> None:
         with self._lock:
+            # added lights look after their connection themselves; they only get a push if something is wrong
+            added = {d.info.key: d for d in self.devices if self.is_added(d.info.key)}
             for d in self.devices:
-                d.stop(blackout=False)
-            self.devices, self.problems = discover(self.cfg)
+                if d.info.key not in added:
+                    d.stop(blackout=False)
+                elif d.last_error:
+                    d.hurry()
+            self.devices, self.problems = discover(self.cfg, added)
             for d in self.devices:
+                if d.info.key in added:
+                    continue
                 try:
                     d.start()
                 except Exception as e:
                     d.last_error = f"Could not open: {e}"
             log = logging.getLogger("ulukun.engine")
             for d in self.devices:
-                log.info("device: %s (%s)%s", d.info.name, d.info.location,
+                log.info("device: %s (%s)%s", d.info.name, d.info.kind if d.info.kind == "Lamp" else d.info.location,
                          f" {d.last_error}" if d.last_error else "")
             for prob in self.problems:
                 log.warning(prob)
@@ -119,8 +138,8 @@ class Engine:
     @staticmethod
     def _make_geo(d: Device) -> Geo:
         n = len(d.leds)
-        xy = np.array([[l.x, l.y] for l in d.leds], np.float32)
-        u = (np.arange(n, dtype=np.float32) + 0.5) / max(1, n)
+        xy = np.array([[led.x, led.y] for led in d.leds], np.float32)
+        u = np.array([(i + 0.5) / n if led.u is None else led.u for i, led in enumerate(d.leds)], np.float32)
         return Geo(xy=xy, u=u, leds=d.leds, key=d.info.key)
 
     def device(self, key: str) -> Device | None:
@@ -140,15 +159,103 @@ class Engine:
     def set_tuning(self, key: str, name: str, value) -> None:
         self.cfg["device_tuning"].setdefault(key, {})[name] = value
 
+    # ------------------------------------------------- lights the user added --
+    def add_light(self, entry: dict) -> Device:
+        """Remember a light and start using it. An entry with the same id is replaced (connected again)."""
+        with self._lock:
+            self.cfg["lights"] = [e for e in self.cfg["lights"] if e["id"] != entry["id"]] + [entry]
+            old = self.device(entry["id"])
+            if old:
+                old.stop(blackout=False)
+            d = open_light(entry, self.cfg)
+            self.devices = [x for x in self.devices if x is not old] + [d]
+            d.start()
+            self.geo[d.info.key] = self._make_geo(d)
+            self.assignment(d.info.key)
+        self.save()
+        return d
+
+    def remove_light(self, key: str) -> None:
+        """Forget an added light: it goes back to how it was, and its settings here are dropped."""
+        with self._lock:
+            d = self.device(key)
+            self.cfg["lights"] = [e for e in self.cfg["lights"] if e["id"] != key]
+            used, hubs = {e.get("hub") for e in self.cfg["lights"]}, self.cfg["hubs"]
+            self.cfg["hubs"] = {k: v for k, v in self.cfg["hubs"].items() if k in used}
+            self.devices = [x for x in self.devices if x is not d]
+            self.dev_effects.pop(key, None)
+            for part in ("assign", "device_enabled", "device_tuning", "places"):
+                self.cfg[part].pop(key, None)
+        gone = {k: v for k, v in hubs.items() if k not in self.cfg["hubs"]}
+
+        def let_go() -> None:
+            if d:
+                d.stop(lamps="restore")
+            for hub in gone.values():
+                forget = getattr(family(hub["type"]), "forget", None)
+                if forget:
+                    forget(hub)
+        threading.Thread(target=let_go, daemon=True).start()
+        self.save()
+
+    def is_added(self, key: str) -> bool:
+        return any(e["id"] == key for e in self.cfg["lights"])
+
+    def set_place(self, key: str, **changes) -> dict:
+        """Change where a light stands (PLACE_PARAMS, and the LED counts of a strip round the screen)."""
+        d = self.device(key)
+        with self._lock:
+            if "place" in changes and changes["place"] != d.placement["place"] and "runs" not in changes:
+                d.place({k: v for k, v in {**d.placement, **changes}.items() if k != "runs"})    # how it usually lies there
+            else:
+                d.place({**d.placement, **changes})
+            self.geo[key] = self._make_geo(d)
+            self.cfg["places"][key] = {**d.placement, "counted": self.cfg["places"].get(key, {}).get("counted", False)}
+        self.save()
+        return d.placement
+
+    def presses(self) -> list[str]:
+        """What the buttons on Hue switches ask for, as actions like those of the keyboard shortcuts (hotkeys.ACTIONS)."""
+        out = []
+        for hub in self.cfg["hubs"].values():
+            if hub["type"] == "hue" and hub.get("buttons"):
+                box = family("hue").PRESSES
+                while not box.empty():
+                    hub_id, button, what = box.get()
+                    action = self.cfg["hubs"].get(hub_id, {}).get("buttons", {}).get(button)
+                    if action and (what == "initial_press" or (what == "repeat" and action in ("brighter", "dimmer"))):
+                        out.append(action)
+        return out
+
+    def blink(self, key: str, seconds: float = 4.0) -> None:
+        """Flash one light, so the user can see which one it is."""
+        self._blink[key] = time.monotonic() + seconds
+
     # ---------------------------------------------------------- LED layout --
+    def layout(self, key: str) -> dict | None:
+        """LED counts per side, for a strip that goes round the screen. None for every other light."""
+        d = self.device(key)
+        if isinstance(d, SerialStrip):
+            return d.layout
+        if isinstance(d, PlacedDevice) and d.placement["place"] == AROUND:
+            return clean_layout(d.placement)
+        return None
+
     def strips_without_layout(self) -> list[str]:
-        """Strips whose LED counts were never set: they run on a guess."""
+        """Strips round the screen whose LED counts were never set: they run on a guess."""
         return [d.info.key for d in self.devices
-                if isinstance(d, SerialStrip) and d.serial_no not in self.cfg["strip_layouts"]]
+                if (isinstance(d, SerialStrip) and d.serial_no not in self.cfg["strip_layouts"])
+                or (isinstance(d, PlacedDevice) and d.placement["place"] == AROUND
+                    and not self.cfg["places"].get(d.info.key, {}).get("counted"))]
 
     def set_strip_layout(self, key: str, **changes) -> dict:
         """Change (or just confirm) where the LEDs of a strip are. Returns the layout now in use."""
         d = self.device(key)
+        if isinstance(d, PlacedDevice):
+            self.set_place(key, **clean_layout({**d.placement, **changes}))
+            self.cfg["places"][key]["counted"] = True
+            self.save()
+            return self.layout(key)
         with self._lock:
             d.set_layout(clean_layout({**d.layout, **changes}))
             self.geo[key] = self._make_geo(d)
@@ -160,9 +267,16 @@ class Engine:
     def assignment(self, key: str) -> dict:
         a = self.cfg["assign"].get(key)
         if a is None:
+            a = {"effect": SCREEN_SYNC, "values": {}, "brightness": 1.0, "mode": None}
             other = next(iter(self.cfg["assign"].values()), None)
-            a = copy.deepcopy(other) if (other and self.cfg.get("linked", True)) else \
-                {"effect": SCREEN_SYNC, "values": {}, "brightness": 1.0, "mode": None}
+            if other and self.cfg.get("linked", True):
+                a = copy.deepcopy(other)
+                from .modes import DEFAULT_MODES, get_mode, part_for
+                d = self.device(key)
+                if a.get("mode") in DEFAULT_MODES and d:          # in a mode, every kind of light has its own part
+                    m = get_mode(self.cfg, a["mode"])
+                    a["effect"], a["values"], level = part_for(m, d.info.kind)
+                    a["brightness"] = float(m["brightness"]) * level
             self.cfg["assign"][key] = a
         return a
 
@@ -265,11 +379,17 @@ class Engine:
 
     def blackout_now(self) -> None:
         """Send black to every device right away (before the PC sleeps)."""
+        slow = [d for d in self.devices if d.OPENS_SLOWLY]
+        for d in slow:                                     # these have their own thread; give it a moment
+            d.write(np.zeros((len(d.leds), 3), np.uint8))
         for d in self.devices:
             try:
-                d._write(np.zeros((len(d.leds), 3), np.uint8))
+                if d not in slow:
+                    d._write(np.zeros((len(d.leds), 3), np.uint8))
             except Exception:
                 pass
+        if slow:
+            time.sleep(0.5)
 
     # --------------------------------------------------------------- loop --
     def start(self) -> None:
@@ -282,8 +402,16 @@ class Engine:
         if self._thread:
             self._thread.join(2)
         self._sync_sources(set())
-        for d in self.devices:
-            d.stop(blackout=True)
+        # side by side: a lamp that doesn't answer must not hold up the others. Lamps the user has switched off here are
+        # left alone: they may be in use by another app by now
+        on = {d.info.key for d in self.devices if self.cfg["power"] and self.device_enabled(d.info.key)}
+        ends = [threading.Thread(target=d.stop, daemon=True,
+                                 kwargs={"lamps": self.cfg["lamps_on_quit"] if d.info.key in on else "keep"}) for d in self.devices]
+        for t in ends:
+            t.start()
+        until = time.monotonic() + 4
+        for t in ends:
+            t.join(max(0.0, until - time.monotonic()))
         self.save()
 
     def save(self) -> None:
@@ -324,7 +452,14 @@ class Engine:
             ctx.capture_owner = owners[0] if owners else None
             for d in self.devices:
                 key = d.info.key
-                if key in self.test_white:
+                if self.geo[key].leds is not d.leds:           # the light turned out to have more or fewer LEDs
+                    self.geo[key] = self._make_geo(d)
+                if key in self._blink:
+                    left = self._blink[key] - time.monotonic()
+                    if left <= 0:
+                        self._blink.pop(key, None)
+                    out = np.full((len(d.leds), 3), 1.0 if int(left * 2) % 2 else 0.0, np.float32)
+                elif key in self.test_white:
                     out = np.ones((len(d.leds), 3), np.float32)
                 elif key in self.test_layout:
                     out = np.array([SIDE_COLORS.get(led.side, (1, 1, 1)) for led in d.leds], np.float32)
@@ -341,7 +476,7 @@ class Engine:
                         d.last_error = msg
                         out = np.zeros((len(d.leds), 3), np.float32)
                 self.last_colors[key] = out
-                d.write(self._finish(key, out, key in self.test_white or key in self.test_layout))
+                d.write(self._finish(key, out, key in self.test_white or key in self.test_layout or key in self._blink))
 
     def _finish(self, key: str, rgb: np.ndarray, white_test: bool = False) -> np.ndarray:
         tn = self.tuning(key)
@@ -353,5 +488,5 @@ class Engine:
                 else np.array([1 + 0.45 * w, 1 + 0.12 * w, 1.0], np.float32))
         mine = 1.0 if white_test else self.assignment(key).get("brightness", 1.0)
         c = c * np.array([tn["r"], tn["g"], tn["b"]], np.float32) * warm * (
-            self.cfg["brightness"] * tn["brightness"] * mine)
+            (1.0 if key in self._blink else self.cfg["brightness"]) * tn["brightness"] * mine)
         return np.clip(c * 255 + 0.5, 0, 255).astype(np.uint8)

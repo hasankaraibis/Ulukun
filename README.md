@@ -1,7 +1,7 @@
 # Ulukun
 
 Lights that follow your screen, your music or your mood. Ulukun is a free Windows app for the LED strip behind your
-monitor and your RGB keyboards.
+monitor, your RGB keyboards and the lamps around your room: over USB, Wi-Fi or Bluetooth.
 
 ![Ulukun's home screen in Cinema mode](docs/home.png)
 
@@ -11,6 +11,8 @@ monitor and your RGB keyboards.
 - **Six quick modes:** Cinema, Day, Rest, Gaming, Music and Focus. Adjust any of them and your changes are kept.
 - **23 effects**, from a single color to rainbows, rain, thunderstorms and music.
 - **One setup for everything, or one per device:** for example Cinema on the strip and a calm color on the keyboard.
+- **Your room, not just your desk:** tell Ulukun where a lamp stands, and in Cinema and Gaming it copies the part of the
+  picture next to it.
 - **Shortcuts that work anywhere:** Ctrl+Alt+1 to 6 for the modes, Ctrl+Alt+L for on/off, Ctrl+Alt+↑/↓ for
   brightness. Change any of them, and give your favorite effects their own.
 - **Works with Claude:** say "make my lights rain, but dimmer" or "help me set up my LED strip"
@@ -18,14 +20,14 @@ monitor and your RGB keyboards.
 - **Optional automation:** Cinema when a video goes fullscreen, lights off when the PC locks or sleeps, a calmer mode
   in the evening.
 - **Every setting has an ⓘ** that explains it in plain words.
-- No account, no ads, and Ulukun itself sends nothing anywhere.
+- No account, no ads, and Ulukun itself sends nothing to the internet.
 
 | | |
 |---|---|
 | ![Quick effects](docs/effects-slider.png) | ![All effects](docs/effects.png) |
 
 ## Supported lights
-This is an early version. It has been tested with exactly these:
+**Plug in and go.** These appear by themselves and are tested with real ones:
 
 | Light | Tested with |
 |---|---|
@@ -33,11 +35,32 @@ This is an early version. It has been tested with exactly these:
 | **G213** gaming keyboard, 5 light zones (USB `046D:C336`) | Logitech G213 |
 | Laptop keyboards with an **ITE 8291** light controller, revision 2, 4 zones (USB `048D:CE00`) | one laptop |
 
-Other SK strips should work after you enter their LED counts, but nobody has tried yet. If you do, please open an
-issue and tell how it went. Support for more lights is planned.
+**Click "Add a light"** for everything else. Ulukun searches your home network, Bluetooth and USB, connects the light and
+asks where it stands.
 
-Ulukun is an independent project. It is not affiliated with or endorsed by Skydimo, Logitech or any other brand named
-here; the names only say what it was tested with.
+> **New in 0.7.0, and not tried with real lights yet.** These drivers follow the makers' public descriptions and pass
+> tests against simulated lights, but I don't own these lamps. If you have one, please open an issue and tell how it went.
+
+| Light | What it needs |
+|---|---|
+| **Philips Hue with a Hue Bridge** (bulbs, Play, Signe, Bloom, strips ...) | Press the button on the bridge once. Moving colors are sent live, up to 50 times a second. Hue switches, like the dimmer switch, can control Ulukun, too. |
+| **Philips Hue without a bridge**, over Bluetooth | Make the lamp discoverable in the Hue app. Slower than with a bridge. |
+| **WLED, LIFX, WiZ, Twinkly, Magic Home, Elgato** in your Wi-Fi | Nothing. |
+| **Govee, Yeelight** in your Wi-Fi | Switch on *LAN Control* for the light in its maker's app. |
+| **Nanoleaf** panels | Hold their power button for 5 to 7 seconds. |
+| **Bluetooth strips and bulbs** for ELK / Lotus Lantern, Happy Lighting, Magic Lantern, LED LAMP, Govee and others | Close their app on your phone. Ulukun can also try out the language of an unknown one, like a universal remote control. |
+| Keyboards, mice and more with **Windows Dynamic Lighting** | Switch off Dynamic Lighting in Windows, so that only one program controls them. |
+| **PC parts and hundreds of other devices** through [OpenRGB](https://openrgb.org) | Start OpenRGB's *SDK Server*. |
+| **Every light in [Home Assistant](https://www.home-assistant.io)**: IKEA, Tuya / Smart Life, Tapo, Shelly, Zigbee, Matter ... | An access token from Home Assistant. |
+| **LED controllers** that know DDP, sACN, Art-Net, Adalight or TPM2 | Their address or USB port, and the number of LEDs. |
+
+Lights that can only be reached through their maker's website don't work directly; many of them do through Home Assistant.
+
+Ulukun uses only lights you add. It doesn't connect to any other light it finds, and Bluetooth lights that are far away,
+often a neighbor's, stay hidden in the search. When Ulukun closes, your lamps go back to the light they had before.
+
+Ulukun is an independent project. It is not affiliated with or endorsed by any brand named here; the names only say which
+lights it can talk to.
 
 ## Install
 Ulukun needs 64-bit Windows 10 (version 2004 or newer) or Windows 11, and no administrator rights. Pick one way:
@@ -77,12 +100,16 @@ shows a test picture while you do it.
 
 ![Strip setup with a test picture](docs/strip-setup.png)
 
+For lamps, click **Add a light**.
+
+![Adding a light](docs/add-light.png)
+
 Closing the window hides Ulukun next to the clock; right-click its icon to quit. To remove it, use Windows Settings →
 Apps. Your settings are in `%USERPROFILE%\.ulukun`.
 
 ## Use it with Claude
 Ulukun comes with a small MCP server, so Claude can do what the buttons do: change the lights, modes, shortcuts and
-settings, and guide you through setting up an LED strip. This is off until you switch it on.
+settings, find and add new lights, and guide you through setting up an LED strip. This is off until you switch it on.
 
 1. In Ulukun, open **Advanced → Settings → Claude and other AI apps** and click **Connect to Claude**. (Or run
    `ulukun setup` in a terminal, see below.)
@@ -104,6 +131,7 @@ ulukun status
 ulukun mode cinema
 ulukun effect rain speed=2 color1=orange
 ulukun brightness 40
+ulukun find
 ulukun --help
 ```
 
@@ -111,8 +139,14 @@ ulukun --help
 - **The LED strip isn't found:** close other lighting apps, because only one app can use a strip at a time. Then press
   *Rescan devices* on the Devices page.
 - **A keyboard doesn't follow:** close its maker's own app, or turn off lighting in it.
+- **A Wi-Fi light isn't found:** it must be switched on and in the same network as your PC, not in a guest network. In *Add
+  a light*, "My light isn't in the list" says what each brand needs, and lets you enter an address yourself. If Windows asks
+  whether Ulukun may use the network, allow it.
+- **A Bluetooth light isn't found:** close its app on your phone, because only one can be connected at a time. Keep the light
+  within a few meters of the PC.
+- **Hue lamps don't follow quickly in movies:** another app (like Hue Sync) may be using the bridge's live mode. Only one can.
 - **Anything else:** open an issue and attach `%USERPROFILE%\.ulukun\ulukun.log`. It lists your lights and any errors.
-  Have a look at it first; it can contain folder names from your PC.
+  Have a look at it first; it can contain the names of your lights, addresses in your home network and folder names.
 
 Ulukun looks for strips only on USB serial devices with a CH340 or CP210x chip. Other things use these chips too, so
 each one is asked once who it is and then left alone, unless you press *Rescan devices*.
@@ -132,7 +166,9 @@ Run the tests (they use pretend lights and temporary settings):
 ```powershell
 python tests/test_effects.py
 python tests/test_devices.py
+python tests/test_lights.py
 python tests/test_ui.py
+python tests/test_add_light.py
 python tests/test_control.py
 ```
 Make the installer (it ends up in `dist`):
@@ -143,7 +179,7 @@ powershell -ExecutionPolicy Bypass -File build\build.ps1
 | Folder | Contents |
 |---|---|
 | `ulukun/` | effects, modes, screen capture, sound, automation |
-| `ulukun/devices/` | one file per kind of light; start here to add another |
+| `ulukun/devices/` | one file per kind of light; to add another, start with `family.py` |
 | `ulukun/ui/` | the window |
 | `ulukun/control.py`, `mcp.py`, `cli.py` | the AI connection and the `ulukun` command |
 | `build/`, `tools/` | installer, icon and screenshots |
@@ -152,5 +188,5 @@ powershell -ExecutionPolicy Bypass -File build\build.ps1
 Ulukun is free software under the [GNU General Public License v3.0](LICENSE) or later: use it, change it and share it,
 as long as versions you share stay open under the same license. It comes without any warranty.
 
-The commands for the laptop keyboard were learned from the [OpenRGB](https://openrgb.org) project. The other open
-source parts are listed in [THIRD-PARTY.md](THIRD-PARTY.md).
+[THIRD-PARTY.md](THIRD-PARTY.md) lists the open source parts in the installer, and the documents and projects the languages of
+the lights were learned from.

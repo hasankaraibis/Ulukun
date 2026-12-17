@@ -6,6 +6,7 @@ from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QWidget
 
+from ..devices import PlacedDevice, place
 from ..engine import Engine
 from ..modes import SCREEN_SYNC
 from . import theme
@@ -39,42 +40,81 @@ def capture_regions(engine: Engine, dev):
 
 
 class Preview(QWidget):
-    """Your screen with the strip around it, plus a bar for every other device."""
+    """Your screen with the strip and the lamps around it, plus a line for every other light."""
+
+    STEP = 34              # pixels between two lamps on the same side
 
     def __init__(self, engine: Engine, min_h: int = 200) -> None:
         super().__init__()
         self.engine = engine
         self.setMinimumHeight(min_h)
 
+    def _sorted(self) -> tuple[list, dict[str, list], list]:
+        """(strips round the screen, lamps by the side they stand on, everything else)"""
+        strips, sides, others = [], {s: [] for s in ("left", "right", "top", "bottom")}, []
+        for d in self.engine.devices:
+            side = place.SIDE_OF.get(d.placement["place"]) if isinstance(d, PlacedDevice) else None
+            if self.engine.layout(d.info.key) is not None or (side is None and d.info.kind == "LED Strip" and not isinstance(d, PlacedDevice)):
+                strips.append(d)
+            elif side and d.info.kind != "Keyboard":
+                sides[side].append(d)
+            else:
+                others.append(d)
+        return strips, sides, others
+
+    def _colors(self, d) -> np.ndarray:
+        cols = self.engine.last_colors.get(d.info.key)
+        return cols if cols is not None and len(cols) == len(d.leds) else np.zeros((len(d.leds), 3))
+
+    @staticmethod
+    def _glow(p, x: float, y: float, c, size: float = 26) -> None:
+        if float(np.max(c)) >= 0.08:
+            p.setPen(Qt.NoPen)
+            p.setBrush(_qc(c, 38))
+            p.drawEllipse(QRectF(x - size, y - size, 2 * size, 2 * size))
+
+    def _lamp(self, p, d, x: float, y: float, long: float, upright: bool) -> None:
+        """A lamp at x, y: a dot, or a bar with its colors in a row."""
+        cols, n = self._colors(d), len(d.leds)
+        self._glow(p, x, y, cols.mean(axis=0), 30)
+        p.setPen(QPen(QColor(theme.BORDER), 1))
+        if n == 1:
+            p.setBrush(_qc(cols[0]))
+            p.drawEllipse(QRectF(x - 9, y - 9, 18, 18))
+            return
+        for led, c in zip(d.leds, cols):
+            at = (led.y if upright else led.x) - 0.5
+            size = long / max(4, min(n, 12)) + 1
+            p.setPen(Qt.NoPen)
+            p.setBrush(_qc(c))
+            if d.shape == "map":                                 # panels: each at its own position
+                p.drawRoundedRect(QRectF(x + (led.x - 0.5) * 44 - 3, y + (led.y - 0.5) * 44 - 3, 6, 6), 2, 2)
+            elif upright:
+                p.drawRoundedRect(QRectF(x - 5, y + at * long - size / 2, 10, size), 3, 3)
+            else:
+                p.drawRoundedRect(QRectF(x + at * long - size / 2, y - 5, size, 10), 3, 3)
+
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        devs = self.engine.devices
         W, H = self.width(), self.height()
-        if not devs:
+        if not self.engine.devices:
             p.setPen(QColor(theme.MUTED))
-            p.drawText(self.rect(), Qt.AlignCenter, "No lights found")
+            p.drawText(self.rect(), Qt.AlignCenter, "No lights yet")
             return
-        strips = [d for d in devs if d.info.kind == "LED Strip"]
-        others = [d for d in devs if d.info.kind != "LED Strip"]
+        strips, sides, others = self._sorted()
         side_w = min(260, W * 0.34) if others else 0
-        avail_w = W - side_w - 60
-        sh = min(H - 44, avail_w * 9 / 16)
+        first = 42 if strips else 26                             # the nearest lamp, outside the strip's glow
+        left, right = (first + self.STEP * len(sides[s]) - (0 if sides[s] else first - 26) for s in ("left", "right"))
+        above, below = (first + self.STEP * len(sides[s]) - (0 if sides[s] else first - 22) for s in ("top", "bottom"))
+        avail_w = W - side_w - left - right - 18
+        sh = max(30.0, min(H - above - below, avail_w * 9 / 16))
         sw = sh * 16 / 9
-        sx, sy = 26 + (avail_w - sw) / 2, 22
+        sx, sy = left + (avail_w - sw) / 2, above + (H - above - below - sh) / 2
         # wall glow: blurred-ish halo from the strip colors
         for d in strips:
-            cols = self.engine.last_colors.get(d.info.key)
-            if cols is None:
-                continue
-            for i, led in enumerate(d.leds):
-                x = sx + led.sx * sw
-                y = sy + led.sy * sh
-                if i >= len(cols) or float(np.max(cols[i])) < 0.08:
-                    continue
-                p.setPen(Qt.NoPen)
-                p.setBrush(_qc(cols[i], 38))
-                p.drawEllipse(QRectF(x - 26, y - 26, 52, 52))
+            for led, c in zip(d.leds, self._colors(d)):
+                self._glow(p, sx + led.sx * sw, sy + led.sy * sh, c)
         # the screen
         p.setPen(QPen(QColor(theme.BORDER), 1))
         p.setBrush(QColor("#0b0c0f"))
@@ -86,41 +126,57 @@ class Preview(QWidget):
                 p.setPen(QColor(theme.MUTED))
                 p.drawText(QRectF(sx, sy, sw, sh), Qt.AlignCenter, "black bars detected")
         for d in strips:
-            cols = self.engine.last_colors.get(d.info.key)
+            cols = self._colors(d)
             if self.engine.effect_name_for(d.info.key) == SCREEN_SYNC:
                 rects, _pic = capture_regions(self.engine, d)
                 if rects is not None:   # faint boxes: the screen area each LED copies
-                    for i, (x0, y0, x1, y1) in enumerate(rects):
-                        c = cols[i] if cols is not None and i < len(cols) else np.zeros(3)
+                    for (x0, y0, x1, y1), c in zip(rects, cols):
                         p.setBrush(_qc(c, 70))
                         p.setPen(Qt.NoPen)
                         p.drawRect(QRectF(sx + x0 * sw, sy + y0 * sh, (x1 - x0) * sw, (y1 - y0) * sh))
-            for i, led in enumerate(d.leds):
+            for led, c in zip(d.leds, cols):
                 x = sx + led.sx * sw + (-10 if led.side == "left" else 10 if led.side == "right" else 0)
                 y = sy + led.sy * sh + (-9 if led.side == "top" else 9 if led.side == "bottom" else 0)
-                c = cols[i] if cols is not None and i < len(cols) else np.zeros(3)
                 p.setPen(Qt.NoPen)
                 p.setBrush(_qc(c))
                 p.drawEllipse(QRectF(x - 3.5, y - 3.5, 7, 7))
-        # keyboards etc.
-        ox, oy = W - side_w - 10, 22
+        for side, lamps in sides.items():
+            for i, d in enumerate(lamps):
+                out = first + self.STEP * i
+                upright = d.shape == "line" and d.placement["runs"] in (place.UP, place.DOWN)
+                x, y = {"left": (sx - out, sy + sh / 2), "right": (sx + sw + out, sy + sh / 2),
+                        "top": (sx + sw / 2, sy - out), "bottom": (sx + sw / 2, sy + sh + out)}[side]
+                self._lamp(p, d, x, y, (sh if upright else min(sw, 120)) * 0.7, upright)
+        # keyboards, lamps somewhere in the room, PC parts ...
+        ox, oy = W - side_w - 10, 22.0
+        row = max(26.0, min(64.0, (H - 30) / max(1, len(others))))
         for d in others:
-            cols = self.engine.last_colors.get(d.info.key)
+            cols = self._colors(d)
             p.setPen(QColor(theme.MUTED))
             p.setFont(theme.ui_font(8))
-            p.drawText(QRectF(ox, oy, side_w, 16), Qt.AlignLeft, d.info.name)
-            bh = 34
+            name = p.fontMetrics().elidedText(d.info.name, Qt.ElideRight, int(side_w) - 28)
+            if len(d.leds) == 1:
+                self._glow(p, ox + 9, oy + 9, cols[0], 16)
+                p.setPen(QPen(QColor(theme.BORDER), 1))
+                p.setBrush(_qc(cols[0]))
+                p.drawEllipse(QRectF(ox + 2, oy + 2, 14, 14))
+                p.setPen(QColor(theme.MUTED))
+                p.drawText(QRectF(ox + 24, oy, side_w - 24, 18), Qt.AlignLeft | Qt.AlignVCenter, name)
+                oy += min(row, 28)
+                continue
+            p.drawText(QRectF(ox, oy, side_w, 16), Qt.AlignLeft, name)
+            bh = max(8.0, min(34.0, row - 24))
             p.setPen(QPen(QColor(theme.BORDER), 1))
             p.setBrush(QColor(theme.SURFACE2))
             p.drawRoundedRect(QRectF(ox, oy + 18, side_w, bh), 6, 6)
-            if cols is not None:
-                n = len(d.leds)
-                gap = 4
-                zw = (side_w - 8 - gap * (n - 1)) / max(1, n)
-                for i in range(n):
-                    p.setPen(Qt.NoPen)
-                    p.setBrush(_qc(cols[i]))
-                    p.drawRoundedRect(QRectF(ox + 4 + i * (zw + gap), oy + 22, zw, bh - 8), 4, 4)
+            n = min(len(cols), 48)                               # enough to see the colors of hundreds of keys
+            some = cols[np.linspace(0, len(cols) - 1, n).round().astype(int)]
+            gap = 4 if n <= 8 else 0
+            zw = (side_w - 8 - gap * (n - 1)) / n
+            p.setPen(Qt.NoPen)
+            for i, c in enumerate(some):
+                p.setBrush(_qc(c))
+                p.drawRoundedRect(QRectF(ox + 4 + i * (zw + gap), oy + 22, zw + (0 if gap else 0.6), bh - 8), *((4, 4) if gap else (0, 0)))
             oy += bh + 30
 
 
@@ -169,7 +225,7 @@ class CaptureOverlay(QWidget):
         if not self.engine.screen.running:
             msg = "Screen capture isn't running: choose Cinema, Gaming or the Screen Sync effect first."
         p.drawText(banner, Qt.AlignCenter, msg)
-        for d in [d for d in self.engine.devices if d.info.kind == "LED Strip"]:
+        for d in [d for d in self.engine.devices if d.info.kind != "Keyboard" and d.leds[0].side != "whole"]:
             rects, picture = capture_regions(self.engine, d)
             if rects is None:
                 continue
@@ -187,6 +243,6 @@ class CaptureOverlay(QWidget):
                 p.setPen(QPen(QColor(255, 255, 255, 150), 1))
                 r = QRectF(x0 * W, y0 * H, (x1 - x0) * W, (y1 - y0) * H)
                 p.drawRect(r)
-                if i % 5 == 0 or i == len(rects) - 1:
+                if len(rects) == 1 or i % 5 == 0 or i == len(rects) - 1:
                     p.setPen(QColor("white"))
-                    p.drawText(r, Qt.AlignCenter, str(i + 1))
+                    p.drawText(r, Qt.AlignCenter | Qt.TextWordWrap, d.info.name if len(rects) == 1 else str(i + 1))

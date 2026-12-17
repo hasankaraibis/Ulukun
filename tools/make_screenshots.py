@@ -19,7 +19,10 @@ from ulukun.audio import BANDS  # noqa: E402
 from ulukun.devices.base import Led  # noqa: E402
 from ulukun.devices.g213 import G213Keyboard  # noqa: E402
 from ulukun.devices.ite8291 import FourZoneKeyboard  # noqa: E402
+from ulukun.devices import place  # noqa: E402
+from ulukun.devices.family import Found, open_light  # noqa: E402
 from ulukun.devices.serial_strip import DEFAULT_LAYOUT, SerialStrip  # noqa: E402
+from ulukun.ui import add_light  # noqa: E402
 
 config.PATH = Path(tempfile.mkdtemp()) / "config.json"
 hotkeys.register = lambda hwnd, active: []
@@ -35,18 +38,54 @@ def picture() -> np.ndarray:
     return np.clip(img, 0, 255).astype(np.uint8)
 
 
+HUB = {"type": "hue", "id": "hue:1", "name": "Philips Hue Bridge", "address": "192.168.1.20"}
+
+
+def lamp(n: str, name: str, count: int = 1) -> dict:
+    return {"type": "hue", "id": f"hue:1:{n}", "name": name, "hub": "hue:1", "light": n, "live": n, "count": count,
+            "points": 5 if count > 1 else 0, "color": True, "kind": "Lamp"}
+
+
+class PretendFinder:
+    """Takes the place of the real search."""
+
+    problems, running, progress = [], True, 0.7
+
+    def __init__(self) -> None:
+        def light(type_: str, name: str, where: str, **more) -> Found:
+            entry = {"type": type_, "id": f"{type_}:{name}", "name": name, "address": "", "language": "elk"}
+            return Found(type_, entry["id"], name, where, entry, **more)
+        self.hits = [light("wled", "Shelf", "Wi-Fi 192.168.1.31", note="144 LEDs"), light("hue", "Philips Hue Bridge", "network 192.168.1.20", step="bridge"),
+                     light("nanoleaf", "Shapes 4F2A", "Wi-Fi 192.168.1.44", step="hold"), light("govee", "Govee H618A", "Wi-Fi 192.168.1.52"),
+                     light("bluetooth", "ELK-BLEDOM", "Bluetooth", strength=-52)]
+
+    def start(self) -> "PretendFinder":
+        return self
+
+    def stop(self) -> None: ...
+
+    def news(self) -> list[Found]:
+        out, self.hits = self.hits, []
+        return out
+
+
 def main() -> None:
     app = QApplication(sys.argv)
     app.setWindowIcon(QIcon(str(ROOT / "assets" / "ulukun.ico")))
     from ulukun.engine import Engine
     from ulukun.ui import MainWindow
     eng = Engine()
-    eng.devices = [SerialStrip("COM3", "SK0127", "0", DEFAULT_LAYOUT), G213Keyboard(b""), FourZoneKeyboard(b"")]
+    eng.cfg["hubs"]["hue:1"] = HUB
+    eng.cfg["lights"] = [lamp("a", "Floor lamp", 5), lamp("b", "Light bar left"), lamp("c", "Light bar right"), lamp("d", "Ceiling lamp")]
+    eng.devices = [SerialStrip("COM3", "SK0127", "0", DEFAULT_LAYOUT), G213Keyboard(b""), FourZoneKeyboard(b""),
+                   *(open_light(e, eng.cfg) for e in eng.cfg["lights"])]
     for d in eng.devices:
         d._write = lambda c: None
         assert isinstance(d.leds[0], Led)
     eng.geo = {d.info.key: eng._make_geo(d) for d in eng.devices}
     eng.cfg["strip_layouts"]["0"] = dict(DEFAULT_LAYOUT)
+    for n, where in (("a", place.LEFT), ("b", place.LEFT), ("c", place.RIGHT)):
+        eng.set_place(f"hue:1:{n}", place=where)
     eng._sync_sources = lambda active: None
     eng.audio.bands = np.linspace(0.9, 0.4, BANDS).astype(np.float32)
     eng.screen._process(picture())
@@ -56,14 +95,14 @@ def main() -> None:
     w.resize(1200, 880)
     w.show()
 
-    def shot(name: str) -> None:
+    def shot(name: str, what=None) -> None:
         for i in range(40):
             eng.render_once(5 + i / 30, 1 / 30)
         w.tick()
         app.processEvents()
         w.tick()
         app.processEvents()
-        w.grab().save(str(ROOT / "docs" / f"{name}.png"))
+        (what or w).grab().save(str(ROOT / "docs" / f"{name}.png"))
         print("docs/" + name + ".png")
 
     w.apply_mode("cinema")
@@ -77,6 +116,12 @@ def main() -> None:
     shot("effects")
     w.open_strip_setup(eng.devices[0].info.key)
     shot("strip-setup")
+    add_light.Finder = PretendFinder
+    w.add_light()
+    w.add_window.setWindowOpacity(0)
+    w.add_window._tick()
+    shot("add-light", w.add_window)
+    w.add_window.close()
     if "--all" in sys.argv:                     # more views, for checking the layout
         w.go(4)
         shot("x-settings")

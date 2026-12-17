@@ -1,2 +1,2 @@
 """Ulukun: lights that follow your screen, your music or your mood."""
-__version__ = "0.6.2"
+__version__ = "0.7.0"

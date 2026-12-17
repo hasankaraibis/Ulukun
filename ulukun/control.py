@@ -10,7 +10,9 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+import queue
 import subprocess
+import threading
 import time
 from datetime import datetime
 
@@ -19,9 +21,12 @@ from PySide6.QtGui import QColor
 from PySide6.QtNetwork import QLocalServer
 
 from . import __version__, autostart, claude, hotkeys, modes
-from .devices.serial_strip import SerialStrip
+from .devices import PlacedDevice
+from .devices import place as places
+from .devices.family import Found, family
 from .effects import BY_NAME, EFFECTS, Param, help_for
 from .engine import LAYOUT_PARAMS, TUNING_PARAMS
+from .finder import Finder
 from .link import PIPE
 from .ui.theme import ACCENTS
 
@@ -36,6 +41,34 @@ OFF = ("The user hasn't allowed this yet. In Ulukun they can open Advanced > Set
 
 class ControlError(Exception):
     """A request that can't be done. The text says what to do instead."""
+
+
+class Later:
+    """An answer that takes a while. check() returns it, or None as long as it isn't ready; the window keeps working."""
+
+    def __init__(self, check) -> None:
+        self.check = check
+
+
+def in_background(fn, then) -> Later:
+    """Run fn (which may wait for the network) in a thread; the answer is then(result)."""
+    box: queue.SimpleQueue = queue.SimpleQueue()
+
+    def work() -> None:
+        try:
+            box.put((True, fn()))
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as e:
+            box.put((False, str(e) or type(e).__name__))
+    threading.Thread(target=work, daemon=True).start()
+
+    def check():
+        if box.empty():
+            return None
+        ok, value = box.get()
+        if not ok:
+            raise ControlError(value)
+        return then(value)
+    return Later(check)
 
 
 # ---- reading values ------------------------------------------------------------------------------------
@@ -129,6 +162,13 @@ def effect_named(name) -> str:
     return one_of(name, [e.name for e in EFFECTS], "effect")
 
 
+def place_named(v, options: list[str]) -> str:
+    """"left" is enough for "Left of the screen"."""
+    s = str(v).strip().casefold()
+    hits = [o for o in options if s and s in (o.casefold(), o.split()[0].casefold(), o.split()[-1].casefold())]
+    return hits[0] if len(hits) == 1 else one_of(v, options, "place")
+
+
 def mode_named(name) -> str:
     s = str(name).strip()
     return one_of(s[:-5] if s.casefold().endswith(" mode") else s, modes.ORDER, "mode")
@@ -149,6 +189,7 @@ SETTINGS: dict[str, str] = {
     "start_with_windows": "Start Ulukun when the user logs in.",
     "start_minimized": "When started with Windows, don't open the window.",
     "close_button": "What closing the window does: tray, minimize or quit.",
+    "lamps_on_quit": "What Wi-Fi, Bluetooth and Hue lights do when Ulukun closes: restore (as they were before), dark or keep.",
     "update_rate": "Light updates per second: 30, 45 or 60.",
     "shortcuts_enabled": "Keyboard shortcuts on or off.",
     "view": "Which view the window shows: basic or advanced.",
@@ -158,7 +199,9 @@ AUTOMATION = {"auto_cinema": "auto_cinema", "video_apps": "video_apps", "off_on_
               "off_on_sleep": "off_on_sleep", "off_on_monitor": "off_on_monitor", "evening_schedule": "schedule",
               "evening_start": "schedule_start", "evening_end": "schedule_end", "evening_mode": "schedule_mode"}
 PLAIN = {"start_minimized": "start_minimized", "close_button": "close_behavior", "update_rate": "fps",
-         "shortcuts_enabled": "hotkeys_enabled"}
+         "shortcuts_enabled": "hotkeys_enabled", "lamps_on_quit": "lamps_on_quit"}
+PARTS = {"keyboard_brightness": ("keyboards", "The keyboards compared with the strip, in percent."),
+         "lamp_brightness": ("lamps", "The lamps compared with the strip, in percent.")}
 
 TUNING = {"brightness": "brightness", "warmth": "warmth", "red": "r", "green": "g", "blue": "b", "gamma": "gamma"}
 IN_PERCENT = ("brightness", "red", "green", "blue")
@@ -176,11 +219,13 @@ class Control(QObject):
         self._claude_timer = QTimer(self)
         self._claude_timer.timeout.connect(self.keep_claude)
         self._checked: dict[str, float] = {}      # Claude's settings files: the version that was looked at last
+        self._found: dict[str, Found] = {}        # what the last search found
         if self.engine.cfg["claude_waiting"]:
             self._claude_timer.start(2000)
         self.commands = {f.__name__: f for f in (
             self.get_lights, self.list_options, self.set_lights, self.save_mode, self.change_settings,
-            self.set_shortcut, self.tune_device, self.set_up_strip, self.rescan_devices)}
+            self.set_shortcut, self.tune_device, self.set_up_strip, self.rescan_devices, self.find_lights, self.add_light,
+            self.place_light)}
         self.server = QLocalServer(self)
         self.server.setSocketOptions(QLocalServer.UserAccessOption)      # nobody else who uses this PC
         self.server.newConnection.connect(self._connected)
@@ -197,12 +242,37 @@ class Control(QObject):
 
     def _read(self, s) -> None:
         while s.canReadLine():
-            s.write(json.dumps(self.handle(bytes(s.readLine().data()))).encode() + b"\n")
-            s.flush()
+            self._answer(s, self.handle(bytes(s.readLine().data())))
         if s.bytesAvailable() > MAX_REQUEST:
             s.abort()
 
-    def handle(self, line: bytes) -> dict:
+    def _answer(self, s, reply) -> None:
+        if not isinstance(reply, Later):
+            s.write(json.dumps(reply).encode() + b"\n")
+            s.flush()
+            return
+        timer = QTimer(s)                         # goes away together with the connection
+
+        def look() -> None:
+            out = self._guarded(reply.check)
+            if out["ok"] and out["result"] is None:
+                return
+            timer.stop()
+            self._answer(s, out)
+        timer.timeout.connect(look)
+        timer.start(50)
+
+    @staticmethod
+    def _guarded(fn) -> dict:
+        try:
+            return {"ok": True, "result": fn()}
+        except ControlError as e:
+            return {"ok": False, "error": str(e)}
+        except Exception as e:                                                    # noqa: BLE001
+            log.exception("a command failed")
+            return {"ok": False, "error": f"Ulukun had a problem: {e}"}
+
+    def handle(self, line: bytes) -> dict | Later:
         try:
             req = json.loads(line)
             cmd, args = str(req["cmd"]), req.get("args") or {}
@@ -210,13 +280,8 @@ class Control(QObject):
                 raise TypeError
         except (ValueError, KeyError, TypeError, AttributeError):
             return {"ok": False, "error": "Not a valid request."}
-        try:
-            return {"ok": True, "result": self.run(cmd, args)}
-        except ControlError as e:
-            return {"ok": False, "error": str(e)}
-        except Exception as e:                                                    # noqa: BLE001
-            log.exception("%s failed", cmd)
-            return {"ok": False, "error": f"Ulukun had a problem: {e}"}
+        out = self._guarded(lambda: self.run(cmd, args))
+        return out["result"] if out["ok"] and isinstance(out["result"], Later) else out
 
     def run(self, cmd: str, args: dict):
         allowed = bool(self.engine.cfg.get("ai_control"))
@@ -308,7 +373,8 @@ class Control(QObject):
             hits = [d.info.key for d in self.engine.devices
                     if s in ("all", d.info.key.casefold()) or (s and s in d.info.name.casefold())
                     or (s in ("keyboard", "keyboards") and d.info.kind == "Keyboard")
-                    or (s in ("strip", "strips", "led strip") and d.info.kind == "LED Strip")]
+                    or (s in ("strip", "strips", "led strip") and d.info.kind == "LED Strip")
+                    or (s in ("lamp", "lamps") and d.info.kind == "Lamp")]
             if not hits:
                 have = ", ".join(d.info.name for d in self.engine.devices) or "none"
                 raise ControlError(f"No light is called {w!r}. Connected lights: {have}.")
@@ -318,7 +384,7 @@ class Control(QObject):
     def _need_lights(self) -> None:
         if not self.engine.devices:
             raise ControlError("No lights are connected. " + (" ".join(self.engine.problems) or
-                               "Ask the user to plug them in, then use rescan_devices."))
+                               "Use find_lights, or ask the user to plug them in and then use rescan_devices."))
 
     # ------------------------------------------------------------------------------------- reading --
     def get_lights(self) -> dict:
@@ -335,7 +401,11 @@ class Control(QObject):
                 row["settings"] = vals                          # differs from the first light with this effect
             if not e.device_enabled(k):
                 row["switched_off"] = True
-            if d.last_error:
+            if isinstance(d, PlacedDevice):
+                row["place"] = d.placement["place"]
+            if d.connecting:
+                row["problem"] = "still connecting"
+            elif d.last_error:
                 row["problem"] = d.last_error
             if k in e.test_layout or k in e.test_white:
                 row["test_picture"] = "sides" if k in e.test_layout else "white"
@@ -375,8 +445,8 @@ class Control(QObject):
             m = modes.get_mode(cfg, mid)
             rows = {"own_brightness": {"meaning": "How bright this mode is, in percent. Saved in the mode.",
                                        "range": "5 to 100", "now": pct(m["brightness"])},
-                    "keyboard_brightness": {"meaning": "The keyboards compared with the strip, in percent.",
-                                            "range": "0 to 100", "now": pct(m["keyboards"].get("level", 1.0))}}
+                    **{k: {"meaning": text, "range": "0 to 100", "now": pct(m[part].get("level", 1.0))}
+                       for k, (part, text) in PARTS.items()}}
             for p in modes.ADJUST[mid]:
                 if ".values." in p.key:
                     rows[p.key.split(".")[-1]] = describe_param(p, modes.get_value(m, p.key, p.default))
@@ -452,12 +522,13 @@ class Control(QObject):
                 if loose:
                     plan.append(lambda ks=loose, b=b: self._effect_brightness(ks, b))
                 continue
-            if name == "keyboard_brightness":
+            if name in PARTS:
+                part = PARTS[name][0]
                 if not in_modes:
-                    raise ControlError("keyboard_brightness belongs to a mode, and no mode is on. Use own_brightness "
-                                       "with devices: [\"keyboards\"] instead.")
+                    raise ControlError(f"{name} belongs to a mode, and no mode is on. Use own_brightness "
+                                       f"with devices: [\"{part}\"] instead.")
                 b = percent(v, name)
-                plan += [lambda m=m, b=b: modes.adjust(e, m, "keyboards.level", b) for m in in_modes]
+                plan += [lambda m=m, b=b, part=part: modes.adjust(e, m, part + ".level", b) for m in in_modes]
                 continue
             hits = [(n, p) for n in shown for p in BY_NAME[n].params if p.key == name]
             if not hits:
@@ -507,6 +578,8 @@ class Control(QObject):
             return one_of(v, ["tray", "minimize", "quit"], k)
         if k == "view":
             return one_of(v, ["basic", "advanced"], k)
+        if k == "lamps_on_quit":
+            return one_of(v, ["restore", "dark", "keep"], k)
         if k == "accent":
             return ACCENTS[one_of(v, list(ACCENTS), k)]
         if k == "update_rate":
@@ -608,9 +681,10 @@ class Control(QObject):
     def set_up_strip(self, device="strip", left=None, top=None, right=None, bottom=None, start=None, direction=None,
                      done=False) -> dict:
         self._need_lights()
-        strips = [k for k in self.find(device) if isinstance(self.engine.device(k), SerialStrip)]
+        strips = [k for k in self.find(device) if self.engine.layout(k) is not None]
         if not strips:
-            raise ControlError("That light has a fixed layout. Only LED strips need this.")
+            raise ControlError("That isn't an LED strip around the screen, so it doesn't need this. For where a lamp stands, use "
+                               "place_light.")
         if len(strips) > 1:
             raise ControlError("Set up one strip at a time: give its id as device. " + ", ".join(strips))
         key = strips[0]
@@ -622,7 +696,7 @@ class Control(QObject):
             self.engine.set_strip_layout(key, **changes)
         self._test(key, None if done else "sides")
         self.refresh()
-        out = {"layout": dict(self.engine.device(key).layout)}
+        out = {"layout": self.engine.layout(key)}
         if done:
             return {**out, "finished": "Saved. The strip shows its normal look again."}
         return {**out,
@@ -636,6 +710,126 @@ class Control(QObject):
     def rescan_devices(self) -> dict:
         self.app.rescan(forget=True)
         return self.get_lights()
+
+    # -------------------------------------------------------------------------------- lights to add --
+    def find_lights(self) -> Later:
+        finder, hits = Finder(9.0).start(), {}
+
+        def check():
+            hits.update({f.id: f for f in finder.news()})
+            if finder.running:
+                return None
+            near = {k: f for k, f in hits.items() if not f.far_away}         # faint ones are probably a neighbor's
+            self._found = near
+            return {"lights": [self._found_row(f) for f in near.values()],
+                    **({"far_away_bluetooth_lights_left_out": len(hits) - len(near)} if len(hits) > len(near) else {}),
+                    **({"notes": finder.problems} if finder.problems else {}),
+                    "next": "Ask the user which of these are theirs: Bluetooth also reaches the neighbors' lamps. Then add_light with "
+                            "the id. Something missing? It must be switched on; Govee and Yeelight need LAN Control switched on in their "
+                            "app. The button 'Add a light' in Ulukun's window knows more ways."}
+        return Later(check)
+
+    def _found_row(self, f: Found) -> dict:
+        row = {"id": f.id, "name": f.name, "type": family(f.type).TITLE, "where": f.where}
+        if f.note:
+            row["note"] = f.note
+        if self.engine.is_added(f.id):
+            row["already_added"] = True
+        return row
+
+    def add_light(self, id, lights=None, place=None) -> dict | Later:                   # noqa: A002
+        id_, e = str(id).strip(), self.engine
+        wanted = [] if lights is None else [str(x) for x in (lights if isinstance(lights, list) else [lights])]
+        where = None if place is None else place_named(place, places.PLACES)
+        if e.is_added(id_):
+            raise ControlError("This light is already in Ulukun. Use place_light to say where it stands.")
+        hub, f = e.cfg["hubs"].get(id_), self._found.get(id_)
+        if hub is None and f is None:
+            raise ControlError(f"Nothing called {id_!r} was found. Use find_lights first; its answer has the ids.")
+        if hub is None and f.step in ("pair", "try", "token"):
+            self.app.show_normal()
+            self.app.add_light(f)
+            return {"not_yet": "Ulukun shows the next step in its window. Ask the user to follow it there"
+                               + (" and to enter the access token only there, never in this chat." if f.step == "token" else ".")}
+        if hub is None and f.step == "":
+            return self._add([f], where)
+        m = family(hub["type"] if hub else f.type)
+        target = hub or f.entry
+        if not getattr(m, "HUB", False):                                       # light panels with a button
+            return in_background(lambda: m.pair(target), lambda yes: self._add([f], where) if yes else {
+                "not_yet": "Ask the user to hold the power button of the panels for 5 to 7 seconds, until the light next to it blinks. "
+                           "Then call add_light again within 30 seconds."})
+
+        def rows():
+            return m.lights(target) if hub or m.pair(target) else None
+
+        def then(found: list[Found] | None):
+            if found is None:
+                return {"not_yet": "Ask the user to press the round button on top of the Hue Bridge now, then call add_light again "
+                                   "within 30 seconds."}
+            if not wanted:
+                return {"lights": [self._found_row(x) for x in found],
+                        "next": "Ask the user which of these Ulukun may use (those near the PC), then call add_light again with the same "
+                                "id and their ids as lights."}
+            pick = [x for x in found if x.id in wanted]
+            if len(pick) != len(set(wanted)):
+                raise ControlError("These are not behind it: " + ", ".join(sorted(set(wanted) - {x.id for x in pick})))
+            return self._add(pick, where, target)
+        return in_background(rows, then)
+
+    def _add(self, lights: list[Found], where: str | None, hub: dict | None = None) -> dict:
+        if hub is not None:
+            self.engine.cfg["hubs"].setdefault(hub["id"], hub)
+        out = []
+        for f in lights:
+            d = self.engine.add_light(f.entry)
+            if where and isinstance(d, PlacedDevice) and where in places.places_for(d.shape, d.count):
+                self.engine.set_place(d.info.key, place=where)
+            out.append({"name": d.info.name, "id": d.info.key, **({"place": d.placement["place"]} if isinstance(d, PlacedDevice) else {})})
+        self.app.lights_changed()
+        return {"added": out, "next": "Ask the user where each one stands, seen from the front of the monitor, and use place_light. With "
+                                      "blink=true they can see which one it is."}
+
+    def place_light(self, device, place=None, runs=None, blink=False, name=None, remove=False) -> dict:
+        self._need_lights()
+        e, keys = self.engine, self.find(device)
+        if len(keys) != 1:
+            raise ControlError("One light at a time: give its id. " + ", ".join(keys))
+        key = keys[0]
+        d = e.device(key)
+        blink, remove = yes_no(blink, "blink"), yes_no(remove, "remove")
+        if (remove or name) and not e.is_added(key):
+            raise ControlError("This light appears by itself when it is plugged in, so it can't be removed or renamed. tune_device can "
+                               "switch it off.")
+        changes = {}
+        if place is not None or runs is not None:
+            if not isinstance(d, PlacedDevice):
+                raise ControlError("This light has a fixed place. For the strip behind the monitor use set_up_strip.")
+            if place is not None:
+                changes["place"] = place_named(place, places.places_for(d.shape, d.count))
+            if runs is not None:
+                changes["runs"] = one_of(runs, places.RUNS, "runs")
+        if remove:
+            e.remove_light(key)
+            self.app.lights_changed()
+            return {"removed": d.info.name}
+        if changes:
+            e.set_place(key, **changes)
+        if name and str(name).strip():
+            entry = next(x for x in e.cfg["lights"] if x["id"] == key)
+            entry["name"] = d.info.name = str(name).strip()[:60]
+            e.save()
+        if blink:
+            e.blink(key)
+        self.app.lights_changed()
+        out = {"name": d.info.name, "id": key}
+        if isinstance(d, PlacedDevice):
+            out["place"] = d.placement["place"]
+            if d.shape == "line" and e.layout(key) is None:
+                out["runs"] = d.placement["runs"]
+            elif e.layout(key) is not None:
+                out["next"] = "It goes round the screen now: use set_up_strip to enter its LEDs per side."
+        return {**out, **({"blinks": "for a few seconds"} if blink else {})}
 
     # -------------------------------------------------------------------------------- test pictures --
     def _test(self, key: str, kind: str | None) -> None:

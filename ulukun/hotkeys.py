@@ -1,6 +1,6 @@
 """Keyboard shortcuts that work anywhere in Windows, even when Ulukun is hidden.
 
-A shortcut belongs to an *action*: "mode:<id>", "effect:<name>", "toggle", "brighter" or "dimmer". Its keys are
+A shortcut belongs to an *action*: "mode:<id>", "effect:<name>", "next", "toggle", "brighter" or "dimmer". Its keys are
 (modifiers, virtual key code). cfg["hotkeys"] holds only what the user changed: action -> [modifiers, key],
 or None for a removed shortcut; everything else keeps its default.
 
@@ -26,7 +26,7 @@ Keys = tuple[int, int]
 ACTIONS: dict[str, str] = {
     **{f"mode:{mid}": f"{DEFAULT_MODES[mid]['name']} mode" for mid in ORDER},
     **{f"effect:{e.name}": f"{e.name} effect" for e in EFFECTS if e.name != "Off"},     # "Off" = lights on / off
-    "toggle": "Lights on / off", "brighter": "Brighter", "dimmer": "Dimmer"}
+    "next": "Next quick mode", "toggle": "Lights on / off", "brighter": "Brighter", "dimmer": "Dimmer"}
 
 DEFAULTS: dict[str, Keys] = {
     **{f"mode:{mid}": (CTRL_ALT, ord(str(i + 1))) for i, mid in enumerate(ORDER)},

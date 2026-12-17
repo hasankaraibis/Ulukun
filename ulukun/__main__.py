@@ -32,16 +32,26 @@ def self_check() -> int:
     import importlib
     log = logging.getLogger("ulukun.check")
     bad = 0
+    from .devices.family import FAMILIES
     for name in ("numpy", "cv2", "dxcam", "dxcam.processor.cv2_processor", "hid", "serial.tools.list_ports",
-                 "pyaudiowpatch", "PySide6.QtWidgets", "PySide6.QtNetwork", "ulukun.ui.window", "ulukun.control", "ulukun.claude"):
+                 "pyaudiowpatch", "PySide6.QtWidgets", "PySide6.QtNetwork", "ulukun.ui.window", "ulukun.ui.add_light",
+                 "ulukun.control", "ulukun.claude", "ulukun.secret", "bleak.backends.winrt.client", "bleak.backends.winrt.scanner",
+                 *(f"ulukun.devices.{f}" for f in FAMILIES)):
         try:
             importlib.import_module(name)
         except Exception:
             bad += 1
             log.exception("missing: %s", name)
-    if not ICON.exists():
+    try:
+        from .devices import dtls
+        dtls._OpenSsl()
+    except Exception:
         bad += 1
-        log.error("missing: %s", ICON)
+        log.exception("missing: OpenSSL for the live light of Hue")
+    for f in (ICON, ICON.with_name("down.png")):
+        if not f.exists():
+            bad += 1
+            log.error("missing: %s", f)
     try:                              # a build server has no screen, so this only informs
         import dxcam
         cam = dxcam.create(output_color="RGB")
@@ -90,6 +100,7 @@ def main() -> int:
     engine = Engine()
     engine.scan()                # also writes the devices it finds to the log
     engine.start()
+    app.aboutToQuit.connect(engine.stop)         # also when Windows shuts down: lamps go back to how they were
     win = MainWindow(engine)
     win.control = Control(win)        # the `ulukun` command and AI apps; off until allowed in Settings
 

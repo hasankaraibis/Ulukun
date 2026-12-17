@@ -73,6 +73,7 @@ class ScreenSampler:
         self._cand: Crop | None = None
         self._cand_since = 0.0
         self._sat_cache: dict = {}
+        self._box_cache: dict[int, tuple] = {}
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._users = 0
@@ -202,18 +203,21 @@ class ScreenSampler:
         dpx_x = max(2, int(depth * cw))
         for i, led in enumerate(leds):
             side = led.side
-            if side in ("left", "right"):
-                half = max(1, int(ch * spread / (2 * counts[side])))
+            if side == "whole":                # a lamp somewhere in the room: the mood of the whole picture
+                ya, yb, xa, xb = y0, y1, x0, x1
+            elif side in ("left", "right"):
+                half = max(1, int(ch * spread / 2 * (led.span or 1 / counts[side])))
                 cy = y0 + int(led.sy * ch)
                 ya, yb = max(y0, cy - half), min(y1, cy + half + 1)
                 xa, xb = (x0, x0 + dpx_x) if side == "left" else (x1 - dpx_x, x1)
             elif side in ("top", "bottom"):
-                half = max(1, int(cw * spread / (2 * counts[side])))
+                half = max(1, int(cw * spread / 2 * (led.span or 1 / counts[side])))
                 cx = x0 + int(led.sx * cw)
                 xa, xb = max(x0, cx - half), min(x1, cx + half + 1)
                 ya, yb = (y0, y0 + dpx_y) if side == "top" else (y1 - dpx_y, y1)
-            else:  # 'area' (keyboards): a box around the anchor
-                hx, hy = max(2, int(cw * 0.12)), max(2, int(ch * 0.2))
+            else:  # 'area' (keyboards, light panels): a box around the anchor
+                hx = max(2, int(cw * (led.span / 2 or 0.12)))
+                hy = max(2, int(ch * (led.span / 2 or 0.2)))
                 cx, cy = x0 + int(led.sx * cw), y0 + int(led.sy * ch)
                 xa, xb = max(x0, cx - hx), min(x1, cx + hx)
                 ya, yb = max(y0, cy - hy), min(y1, cy + hy)
@@ -222,6 +226,16 @@ class ScreenSampler:
         boxes[:, 2:4] = np.clip(boxes[:, 2:4], 0, w)
         return boxes
 
+    def _cached_boxes(self, leds, h: int, w: int, c: Crop, depth: float, spread: float) -> np.ndarray:
+        """_boxes, worked out again only when something about it changed."""
+        sig = (h, w, c.top, c.bottom, c.left, c.right, depth, spread)
+        old = self._box_cache.get(id(leds))
+        if old is None or old[0] is not leds or old[1] != sig:
+            if len(self._box_cache) > 64:
+                self._box_cache.clear()                    # lists of lights that no longer exist
+            old = self._box_cache[id(leds)] = (leds, sig, self._boxes(leds, h, w, c, depth, spread))
+        return old[2]
+
     def regions(self, leds, depth: float, spread: float):
         """Normalised (x0, y0, x1, y1) screen rectangles each LED reads, plus the picture area
         inside detected black bars. For the on-screen overlay and the preview."""
@@ -229,7 +243,7 @@ class ScreenSampler:
             (h, w), c = self._shape, self.crop
         if not h:
             return None, None
-        b = self._boxes(leds, h, w, c, depth, spread).astype(np.float32)
+        b = self._cached_boxes(leds, h, w, c, depth, spread).astype(np.float32)
         rects = np.stack([b[:, 2] / w, b[:, 0] / h, b[:, 3] / w, b[:, 1] / h], axis=1)
         picture = (c.left / w, c.top / h, (w - c.right) / w, (h - c.bottom) / h)
         return rects, picture
@@ -255,7 +269,7 @@ class ScreenSampler:
             acc[1:, 1:, 4:7] = lin.cumsum(0).cumsum(1)
             self._sat_cache = {key: acc}
 
-        b = self._boxes(leds, h, w, c, 0.12 if depth is None else depth, spread)
+        b = self._cached_boxes(leds, h, w, c, 0.12 if depth is None else depth, spread)
         ya, yb, xa, xb = b[:, 0], b[:, 1], b[:, 2], b[:, 3]
         s = acc[yb, xb] - acc[ya, xb] - acc[yb, xa] + acc[ya, xa]
         area = np.maximum(((yb - ya) * (xb - xa)).astype(np.float32), 1)[:, None]

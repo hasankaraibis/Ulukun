@@ -55,7 +55,7 @@ class MainWindow(QMainWindow):
         hl = QHBoxLayout(hdr)
         hl.setContentsMargins(18, 10, 18, 10)
         logo = label("Ulukun", "h2")
-        self.logo_icon = glyph(theme.I_STRIP, 16, self.accent)
+        self.logo_icon = glyph(theme.I_LAMP, 16, self.accent)
         hl.addWidget(self.logo_icon)
         hl.addWidget(logo)
         hl.addSpacing(12)
@@ -223,18 +223,16 @@ class MainWindow(QMainWindow):
 
     def set_param(self, keys: list[str], name: str, pkey: str, value) -> None:
         """A setting changed in Advanced → Effects. Devices in a Quick Mode keep it in that mode."""
-        done_modes = set()
+        done = set()
         for k in keys:
             if self.engine.effect_name_for(k) != name:
                 continue
             mid = self.engine.mode_for(k)
             if mid in modes.DEFAULT_MODES and pkey not in modes.KEEP_KEYS:
-                if mid not in done_modes:
-                    m = modes.get_mode(self.engine.cfg, mid)
-                    part = "keyboards" if (self.engine.device(k).info.kind == "Keyboard"
-                                           and m["keyboards"]["effect"] != m["strip"]["effect"]) else "strip"
+                part = modes.part_name(modes.get_mode(self.engine.cfg, mid), self.engine.device(k).info.kind)
+                if (mid, part) not in done:
                     modes.adjust(self.engine, mid, f"{part}.values.{pkey}", value)
-                    done_modes.add(mid)
+                    done.add((mid, part))
             else:
                 if pkey not in modes.KEEP_KEYS:
                     self._unlink_if_partial(keys)        # this device now has its own setting
@@ -277,14 +275,25 @@ class MainWindow(QMainWindow):
             if c.dev.info.key == key:
                 c.layout_btn.setChecked(True)
 
+    def add_light(self, found=None) -> None:
+        """The guide that finds, connects and places a light. found: go straight to this one."""
+        from .add_light import AddLight
+        self.add_window = AddLight(self, found)
+        self.add_window.finished.connect(self.add_window.deleteLater)
+        self.add_window.open()
+
+    def lights_changed(self) -> None:
+        """A light was added, removed, renamed or moved."""
+        self.devices.rebuild()
+        self.home.rebuild_chips()
+        self.refresh_all()
+
     def rescan(self, forget: bool = False) -> None:
         """forget=True (the user pressed Rescan): also ask USB devices again that weren't a strip before."""
         if forget:
             self.engine.cfg["serial_ports"]["other"] = []
         self.engine.scan()
-        self.devices.rebuild()
-        self.home.rebuild_chips()
-        self.refresh_all()
+        self.lights_changed()
 
     def refresh_all(self) -> None:
         on = self.engine.cfg["power"]
@@ -312,6 +321,8 @@ class MainWindow(QMainWindow):
                 a.setChecked(m == mid)
 
     def tick(self) -> None:
+        for action in self.engine.presses():         # a Hue switch on the wall
+            self._hotkey(action)
         page = self.stack.currentWidget()
         if page is self.home_scroll:
             page = self.home
@@ -436,6 +447,9 @@ class MainWindow(QMainWindow):
             self.apply_mode(action[5:])          # shortcuts switch all devices
         elif action.startswith("effect:"):
             self.apply_effect(action[7:])
+        elif action == "next":
+            mid = modes.common_mode(self.engine)
+            self.apply_mode(modes.ORDER[(modes.ORDER.index(mid) + 1) % len(modes.ORDER)] if mid in modes.ORDER else modes.ORDER[0])
         elif action == "toggle":
             self.set_power(not self.engine.cfg["power"])
         elif action in ("brighter", "dimmer"):

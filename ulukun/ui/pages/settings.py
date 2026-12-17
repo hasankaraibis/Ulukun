@@ -10,10 +10,11 @@ from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QMessageBox, QPushButton,
 from ... import __version__, autostart, claude
 from ... import config as cfgmod
 from .. import theme
-from ...devices import SUPPORTED
+from ...devices import ADDED, PLUG_IN
 from ..shortcuts import ShortcutList
 from ..widgets import Card, InfoButton, ToggleSwitch, label
 
+LAMPS = [("restore", "Go back to how they were"), ("dark", "Switch off"), ("keep", "Stay as they are")]
 CLOSE = [("tray", "Hide next to the clock (tray)"), ("minimize", "Minimize to the taskbar"),
          ("quit", "Quit Ulukun (lights turn off)")]
 
@@ -57,6 +58,18 @@ class SettingsPage(QWidget):
         _row(c, "When I close the window", "What the X button does. 'Hide next to the clock' keeps the lights running "
              "and puts Ulukun away: click its icon next to the clock (the ^ arrow) to open it again. "
              "'Minimize' keeps it in the taskbar instead. Quitting turns the lights off.", self.close_box)
+        v.addWidget(c)
+
+        # lamps
+        c = Card("Lamps", icon=theme.I_LAMP)
+        self.lamps = QComboBox()
+        for k, t in LAMPS:
+            self.lamps.addItem(t, k)
+        self.lamps.setCurrentIndex(max(0, self.lamps.findData(cfg["lamps_on_quit"])))
+        self.lamps.currentIndexChanged.connect(lambda _i: self._set("lamps_on_quit", self.lamps.currentData()))
+        _row(c, "When Ulukun closes, lamps", "What Wi-Fi, Bluetooth and Hue lights do when you quit Ulukun or shut down the PC. 'Go back "
+             "to how they were' means: the light they had before Ulukun started.\n\nIf you have switched the lights off in Ulukun, they "
+             "stay off. USB strips and keyboards always go dark.", self.lamps)
         v.addWidget(c)
 
         # startup
@@ -135,7 +148,7 @@ class SettingsPage(QWidget):
         # about
         c = Card("About", icon=theme.I_INFO)
         c.lay.addWidget(label(f"Ulukun {__version__}. Free and open source (GPL-3.0). No account, and nothing is sent "
-                              "anywhere.\n\nWorks with:\n" + "\n".join(f"• {x}" for x in SUPPORTED), "muted"))
+                              "anywhere.\n\nWorks with:\n" + "\n".join(f"• {x}" for x in PLUG_IN + ADDED), "muted"))
         b = QPushButton("Open settings folder")
         b.clicked.connect(lambda: os.startfile(cfgmod.PATH.parent))
         hh = QHBoxLayout()
@@ -208,6 +221,7 @@ class SettingsPage(QWidget):
                                (self.minimized, self.minimized.setChecked, cfg["start_minimized"]),
                                (self.close_box, self.close_box.setCurrentIndex,
                                 max(0, self.close_box.findData(cfg["close_behavior"]))),
+                               (self.lamps, self.lamps.setCurrentIndex, max(0, self.lamps.findData(cfg["lamps_on_quit"]))),
                                (self.fps, self.fps.setCurrentIndex, max(0, self.fps.findData(cfg["fps"])))):
             w.blockSignals(True)
             show(value)

@@ -195,7 +195,7 @@ def test_every_setting_of_every_effect_and_mode():
                 now = c.list_options(name)["settings"][key]["now"]
                 if now != new:
                     bad.append(f"{name}: {key} is {now} after it was set to {new}")
-                if key not in ("own_brightness", "keyboard_brightness"):
+                if key not in ("own_brightness", "keyboard_brightness", "lamp_brightness"):
                     used = [eng.device_effect(k).v[key] for k in eng.keys() if key in eng.device_effect(k).v]
                     if not used or any(u != new for u in used):
                         bad.append(f"{name}: lights use {key}={used} after it was set to {new}")
@@ -276,7 +276,7 @@ def test_app_settings_are_set_and_shown():
     new = {"linked": False, "auto_cinema": True, "video_apps": ["VLC.exe", "mpv.exe"], "off_on_lock": True,
            "off_on_sleep": True, "off_on_monitor": True, "evening_schedule": False, "evening_start": "9:05",
            "evening_end": "10:00", "evening_mode": "Focus", "start_with_windows": True, "start_minimized": False,
-           "close_button": "quit", "update_rate": 30, "shortcuts_enabled": False, "view": "advanced", "accent": "teal"}
+           "close_button": "quit", "lamps_on_quit": "keep", "update_rate": 30, "shortcuts_enabled": False, "view": "advanced", "accent": "teal"}
     assert set(new) == set(SETTINGS)
     c.change_settings(new)
     autostart.set_enabled = real
@@ -288,8 +288,8 @@ def test_app_settings_are_set_and_shown():
     a, s = w.auto_page, w.settings
     seen = [a.cinema.isChecked(), a.apps.text(), a.t_start.time().toString("HH:mm"), a.mode.currentData(),
             a.offs["off_on_lock"].findChild(QCheckBox).isChecked(), s.minimized.isChecked(), s.close_box.currentData(),
-            s.fps.currentData(), s.hk.isChecked()]
-    assert seen == [True, "vlc.exe, mpv.exe", "09:05", "focus", True, False, "quit", 30, False], seen
+            s.fps.currentData(), s.hk.isChecked(), s.lamps.currentData()]
+    assert seen == [True, "vlc.exe, mpv.exe", "09:05", "focus", True, False, "quit", 30, False, "keep"], seen
     for k, v in (("evening_start", "25:00"), ("evening_mode", "party"), ("update_rate", 144), ("view", "pro"),
                  ("accent", "#123456"), ("video_apps", 3), ("linked", "both"), ("nonsense", 1)):
         refused(c.change_settings, {"auto_cinema": False, k: v})
@@ -359,7 +359,104 @@ def test_strip_setup():
 
 
 # --- the command program and the AI connection ---------------------------------------------------------
+class FakeFinder:
+    """Finds these lights after a moment."""
+
+    hits: list = []
+
+    def __init__(self, seconds=0):
+        self.problems, self.until, self.left = ["Bluetooth is switched off on this PC."], 0.0, list(self.hits)
+
+    def start(self):
+        self.until = time.monotonic() + 0.3
+        return self
+
+    @property
+    def running(self):
+        return time.monotonic() < self.until
+
+    def news(self):
+        out, self.left = self.left, []
+        return out
+
+
+def finds(*hits):
+    from ulukun import control
+    FakeFinder.hits = list(hits)
+    control.Finder = FakeFinder
+
+
+def test_lights_can_be_added_and_placed():
+    import fake_hubs
+    import fake_lights
+    from ulukun.devices import net
+    from ulukun.devices.family import Found
+    wled, hue = fake_lights.FakeWled(12), fake_hubs.FakeHue()
+    net.WEB_PORT = wled.web_port
+    a = {"type": "wled", "id": "wled:1", "name": "Shelf", "address": fake_lights.ME, "count": 12, "port": wled.port}
+    hub = {"type": "hue", "id": "hue:1", "name": "Philips Hue Bridge", "address": fake_lights.ME, "port": hue.web_port,
+           "live_port": hue.dtls.port}
+    finds(Found("wled", "wled:1", "Shelf", "Wi-Fi 127.0.0.1", a, note="12 LEDs"),
+          Found("hue", "hue:1", "Philips Hue Bridge", "network 127.0.0.1", hub, step="bridge"),
+          Found("bluetooth", "bt:9", "Hue Play", "Bluetooth", {"type": "bluetooth", "id": "bt:9", "name": "Hue Play", "address": "9",
+                                                               "language": "hue"}, step="pair", strength=-60),
+          Found("bluetooth", "bt:8", "Hue Play of the neighbor", "Bluetooth", {"type": "bluetooth", "id": "bt:8", "name": "x",
+                                                                               "address": "8", "language": "hue"}, step="pair", strength=-89))
+    w, eng, c = window()
+
+    def tool(cmd, /, **args):
+        return ask(link.call, cmd, args, PIPE)
+    try:
+        t = time.monotonic()
+        r = tool("find_lights")
+        assert time.monotonic() - t >= 0.3 and [x["id"] for x in r["lights"]] == ["wled:1", "hue:1", "bt:9"], r
+        assert r["far_away_bluetooth_lights_left_out"] == 1 and "neighbor's lamp" not in json.dumps(r["lights"])
+        assert r["notes"] == ["Bluetooth is switched off on this PC."]
+        assert "find_lights" in refused(tool, "add_light", id="bt:8"), "a neighbor's lamp can be added"
+        assert "find_lights" in refused(tool, "add_light", id="wled:7")
+        r = tool("add_light", id="wled:1", place="above")
+        assert r["added"] == [{"name": "Shelf", "id": "wled:1", "place": "Above the screen"}], r
+        assert "already" in refused(tool, "add_light", id="wled:1")
+        assert w.devices.cards[-1].dev.info.name == "Shelf" and "wled:1" in w.home.chips, "the window doesn't show it"
+        assert tool("get_lights")["devices"][-1]["place"] == "Above the screen"
+        r = tool("place_light", device="shelf", place="left", runs="top to bottom", name="Desk shelf", blink=True)
+        assert r["place"] == "Left of the screen" and r["runs"] == "Top to bottom" and eng.cfg["lights"][0]["name"] == "Desk shelf", r
+        assert "wled:1" in eng._blink
+        for wrong in (dict(device="strip", place="left"), dict(device="strip", remove=True), dict(device="keyboards"),
+                      dict(device="desk shelf", place="kitchen"), dict(device="desk shelf", runs="sideways")):
+            refused(tool, "place_light", **wrong)
+
+        r = tool("add_light", id="hue:1")                        # nobody has pressed the button yet
+        assert "press the round button" in r["not_yet"] and not eng.cfg["hubs"], r
+        hue.button = True
+        r = tool("add_light", id="hue:1")
+        assert {x["name"] for x in r["lights"]} == {"Play left", "Signe", "Hall"} and not eng.cfg["hubs"], r
+        ids = {x["name"]: x["id"] for x in r["lights"]}
+        assert "nonsense" in refused(tool, "add_light", id="hue:1", lights=["nonsense"])
+        r = tool("add_light", id="hue:1", lights=[ids["Signe"]], place="right")
+        assert [x["name"] for x in r["added"]] == ["Signe"] and list(eng.cfg["hubs"]) == ["hue:1"], r
+        assert "user-key" not in json.dumps(r) + json.dumps(tool("get_lights")) + json.dumps(eng.cfg["hubs"])
+        assert len(tool("add_light", id="hue:1")["lights"]) == 3, "asking again needs the button again"
+        r = tool("set_lights", mode="day", settings={"lamp_brightness": 40})
+        lamp = next(x for x in r["devices"] if x["name"] == "Signe")
+        assert lamp["own_brightness"] == 40 and lamp["effect"] == "Solid Color", lamp
+        assert [k for k in c.find("lamps")] == [ids["Signe"]]
+
+        opened = []
+        w.add_light = opened.append
+        assert "window" in tool("add_light", id="bt:9")["not_yet"] and opened[0].id == "bt:9"
+
+        tool("place_light", device="Signe", remove=True)
+        tool("place_light", device="wled:1", remove=True)
+        assert not eng.cfg["lights"] and not eng.cfg["hubs"] and len(w.devices.cards) == 3
+    finally:
+        done(w)
+        wled.close()
+        hue.close()
+
+
 def test_command_line():
+    finds()
     w, eng, c = window()
     bad = []
     real, cli.call = cli.call, lambda cmd, args=None: real(cmd, args, PIPE)
@@ -382,11 +479,13 @@ def test_command_line():
                 ("device strip brightness=70", lambda: eng.tuning("strip")["brightness"] == 0.7),
                 ("shortcut rain none", lambda: "Rain effect" in out[-1]),
                 ("reset-mode gaming", lambda: "gaming" not in eng.cfg["modes"]),
+                ("find", lambda: "Bluetooth is switched off" in out[-1]),
                 ("--json status", lambda: json.loads(out[-1])["power"] is True)):
             code = ask(cli.main, line.split())
             if code or not test():
                 bad.append(f"ulukun {line}: exit {code}, {out[-1] if out else ''}")
-        for line in ("mode disco", "set speed", "set nothing=1", "strip", "device fridge"):
+        for line in ("mode disco", "set speed", "set nothing=1", "strip", "device fridge", "add wled:1", "place strip left",
+                     "blink fridge", "remove strip"):
             if ask(cli.main, line.split()) != 1:
                 bad.append(f"ulukun {line} should fail")
     finally:
@@ -424,6 +523,9 @@ def test_tools_match_the_app():
     bad = []
     if mcp.MODES != modes.ORDER or mcp.EFFECTS != [e.name for e in EFFECTS]:
         bad.append("mcp.py lists other modes or effects than the app has")
+    from ulukun.devices import place
+    if mcp.PLACES != place.PLACES or mcp.TOOLS[-1]["inputSchema"]["properties"]["runs"]["enum"] != place.RUNS:
+        bad.append("mcp.py lists other places than the app has")
     if [t["name"] for t in mcp.TOOLS] != list(c.commands):
         bad.append("mcp.py has other tools than the app")
     for t in mcp.TOOLS:

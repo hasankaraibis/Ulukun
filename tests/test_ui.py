@@ -515,12 +515,18 @@ def test_home_explains_missing_lights():
     eng.cfg["serial_ports"]["other"] = ["x"]
     eng.devices, eng.geo = [], {}
     w.rescan()
-    if "No supported lights" not in w.home.notice_text.text() or "G213" not in w.home.notice_text.text():
+    if "No lights yet" not in w.home.notice_text.text() or w.home.notice_btn.text() != "Add a light":
         bad.append(f"no lights: Home says {w.home.notice_text.text()!r}")
     if "different things" in w.home.adjust_sub.text():
         bad.append("no lights: the Adjust panel talks about devices that aren't there")
     w.home.tick()
+    opened = []
+    w.add_light = lambda: opened.append(1)
+    w.refresh_all()
     w.home.notice_btn.click()
+    if not opened:
+        bad.append("no lights: the button doesn't help to add one")
+    w.rescan(forget=True)
     if not asked or asked[-1].get("other"):
         bad.append("Rescan doesn't look at all USB devices again")
     for mid in modes.ORDER:                                # nothing may crash without lights

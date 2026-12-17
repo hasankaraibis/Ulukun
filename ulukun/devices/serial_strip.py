@@ -15,18 +15,14 @@ import numpy as np
 import serial
 from serial.tools import list_ports
 
-from .base import Device, DeviceInfo, Led
+from .base import Device, DeviceInfo
+from .place import (CORNERS, DEFAULT_LAYOUT, DIRECTIONS, MAX_PER_SIDE, clean_layout,  # noqa: F401
+                    strip_leds)
 
 log = logging.getLogger("ulukun.device")
 
 BAUD = 115200
 USB_CHIPS = (0x1A86, 0x10C4)      # makers of the USB chips in these strips: CH340 and CP210x
-MAX_PER_SIDE = 200
-
-CORNERS = ["Bottom left", "Top left", "Top right", "Bottom right"]          # clockwise order
-DIRECTIONS = ["Clockwise", "Counterclockwise"]
-DEFAULT_LAYOUT = {"left": 17, "top": 30, "right": 18, "bottom": 0,          # an SK0127 on a 24-27 inch monitor
-                  "start": CORNERS[0], "direction": DIRECTIONS[0]}
 
 
 def _open_port(port: str, timeout: float) -> serial.Serial:
@@ -88,47 +84,6 @@ def detect(memory: dict) -> tuple[list[tuple[str, str, str]], list[str]]:
             other.append(pid)
             log.info("%s isn't an LED strip; leaving it alone from now on", p.device)
     return found, busy
-
-
-def clean_layout(layout: dict | None) -> dict:
-    """A complete, valid layout whatever was stored."""
-    out = {**DEFAULT_LAYOUT, **(layout or {})}
-    for side in ("left", "top", "right", "bottom"):
-        try:
-            out[side] = min(MAX_PER_SIDE, max(0, int(out[side])))
-        except (TypeError, ValueError):
-            out[side] = DEFAULT_LAYOUT[side]
-    if not any(out[s] for s in ("left", "top", "right", "bottom")):
-        out["top"] = 1                                # a strip has at least one light
-    if out["start"] not in CORNERS:
-        out["start"] = CORNERS[0]
-    if out["direction"] not in DIRECTIONS:
-        out["direction"] = DIRECTIONS[0]
-    return out
-
-
-def strip_leds(left: int, top: int, right: int, bottom: int = 0, start: str = CORNERS[0],
-               direction: str = DIRECTIONS[0]) -> list[Led]:
-    """LED positions for a strip around a monitor, in the order of the strip.
-
-    start      the corner (seen from the front) where the first LED is
-    direction  which way the strip runs from there. Sides with 0 LEDs are skipped."""
-    corner = {"Bottom left": (0.0, 1.0), "Top left": (0.0, 0.0), "Top right": (1.0, 0.0), "Bottom right": (1.0, 1.0)}
-    # side i runs from corner i to the next one, clockwise
-    sides = [("left", left), ("top", top), ("right", right), ("bottom", bottom)]
-    i = CORNERS.index(start)
-    if direction == DIRECTIONS[0]:
-        walk = [(sides[(i + k) % 4], CORNERS[(i + k) % 4], CORNERS[(i + k + 1) % 4]) for k in range(4)]
-    else:
-        walk = [(sides[(i - 1 - k) % 4], CORNERS[(i - k) % 4], CORNERS[(i - 1 - k) % 4]) for k in range(4)]
-    leds: list[Led] = []
-    for (side, n), a, b in walk:
-        (x0, y0), (x1, y1) = corner[a], corner[b]
-        for j in range(n):
-            t = (j + 0.5) / n
-            x, y = x0 + (x1 - x0) * t, y0 + (y1 - y0) * t
-            leds.append(Led(x=x, y=y, side=side, sx=x, sy=y, name=f"{side} {j + 1}"))
-    return leds
 
 
 class SerialStrip(Device):

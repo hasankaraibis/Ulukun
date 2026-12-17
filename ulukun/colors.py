@@ -1,6 +1,8 @@
 """Color helpers (vectorised numpy)."""
 from __future__ import annotations
 
+import colorsys
+
 import numpy as np
 
 # sRGB <-> linear lookup tables
@@ -36,3 +38,26 @@ def saturate(rgb: np.ndarray, amount: float) -> np.ndarray:
     """amount 1 = unchanged, >1 more saturated, 0 = grey."""
     luma = (rgb @ np.array([0.2126, 0.7152, 0.0722], np.float32))[..., None]
     return np.clip(luma + (rgb - luma) * amount, 0.0, 1.0)
+
+
+# ---- one color for lamps (r, g, b as 0..255, the way LEDs are driven: twice the number = twice the light) ------
+def to_hsv(rgb) -> tuple[float, float, float]:
+    """Hue, saturation and value, all 0..1."""
+    return colorsys.rgb_to_hsv(*(float(v) / 255 for v in rgb))
+
+
+def split_level(rgb) -> tuple[np.ndarray, float]:
+    """The pure color (its strongest part = 1) and how bright it is, 0..1."""
+    c = np.asarray(rgb, np.float32) / 255
+    top = float(c.max())
+    return (c / top if top > 0 else np.ones(3, np.float32)), top
+
+
+_TO_XYZ = np.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722], [0.0193, 0.1192, 0.9505]], np.float32)
+
+
+def to_xy(rgb) -> tuple[float, float]:
+    """The color as a point in the CIE diagram, which is how Hue lamps are told a color."""
+    x, y, z = _TO_XYZ @ split_level(rgb)[0]
+    total = float(x + y + z)
+    return float(x) / total, float(y) / total

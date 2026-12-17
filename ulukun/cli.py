@@ -24,6 +24,9 @@ EXAMPLES = """examples:
   ulukun settings evening_schedule=on evening_start=22:30
   ulukun device strip brightness=70
   ulukun strip left=17 top=30 right=18   then: ulukun strip done
+  ulukun find                            search for Wi-Fi, Bluetooth and Hue lights
+  ulukun add wled:a1b2c3 --place left    the id comes from find
+  ulukun place "floor lamp" right        also: above, below, behind, around, room
   ulukun setup                           let Claude control your lights"""
 
 
@@ -152,7 +155,14 @@ def parser() -> argparse.ArgumentParser:
         ("keys", dict(help="e.g. Ctrl+Alt+R, or none to remove it")))
     add("device", "switch one light on or off, or correct its colors", ("name", {}), sets)
     add("strip", "set up the LED strip with a test picture", ("settings", dict(nargs="*", metavar="name=value | done")))
-    add("rescan", "search for lights again")
+    add("rescan", "connect everything again")
+    add("find", "search for new lights (10 seconds)")
+    add("add", "use a light that find has found", ("id", {}), ("lights", dict(nargs="*", help="which lamps behind a bridge (their ids)")),
+        ("--place", dict(help="left, right, above, below, behind, around or room")))
+    add("place", "say where a light stands", ("name", {}), ("place", {}),
+        ("--runs", dict(help='first to last color, e.g. "Bottom to top"')))
+    add("blink", "flash a light to see which one it is", ("name", {}))
+    add("remove", "stop using a light you added", ("name", {}))
     add("setup", "let Claude control your lights",
         ("--remove", dict(action="store_true", help="take Ulukun out of Claude again")))
     add("mcp", "the connection for AI apps (they start it themselves)")
@@ -182,6 +192,14 @@ def request(a) -> tuple[str, dict]:
         return "set_shortcut", {"action": a.name, "keys": "" if a.keys.casefold() == "none" else a.keys}
     if a.cmd == "device":
         return "tune_device", {"device": a.name, **pairs(a.settings)}
+    if a.cmd == "find":
+        return "find_lights", {}
+    if a.cmd == "add":
+        return "add_light", {"id": a.id, **({"lights": a.lights} if a.lights else {}), **({"place": a.place} if a.place else {})}
+    if a.cmd == "place":
+        return "place_light", {"device": a.name, "place": a.place, **({"runs": a.runs} if a.runs else {})}
+    if a.cmd in ("blink", "remove"):
+        return "place_light", {"device": a.name, a.cmd: True}
     if a.cmd == "strip":
         return "set_up_strip", {**pairs([x for x in a.settings if x != "done"]),
                                 **({"done": True} if "done" in a.settings else {})}

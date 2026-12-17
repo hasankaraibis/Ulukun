@@ -2,7 +2,9 @@
 
 A mode can be applied to all devices (Linked) or to single devices (Separate). Every mode is
 adjustable: the user's changes live in cfg["modes"][id] and override the defaults below.
-Only data is stored (brightness / strip / keyboards); name, icon and colors are fixed.
+Only data is stored (brightness / strip / keyboards / lamps); name, icon and colors are fixed.
+
+Lamps show the same effect as the strip, with the same settings, unless their part names another effect.
 """
 from __future__ import annotations
 
@@ -18,44 +20,50 @@ ORDER = ["cinema", "day", "rest", "gaming", "music", "focus"]   # also Ctrl+Alt+
 DEFAULT_MODES: dict[str, dict] = {
     "cinema": dict(
         name="Cinema", icon="", colors=("#ff4d6d", "#7b2ff7"),
-        desc="Screen sync tuned for movies. Keyboards dimmed.",
+        desc="Screen sync tuned for movies. Keyboards and lamps dimmed.",
         brightness=0.85,
         strip=dict(effect=SCREEN_SYNC, values=dict(smoothing_ms=150, saturation=1.2, dark_scenes=2.2,
                                                scene_cut_snap=True)),
-        keyboards=dict(effect=SCREEN_SYNC, values={}, level=0.15)),
+        keyboards=dict(effect=SCREEN_SYNC, values={}, level=0.15),
+        lamps=dict(values={}, level=0.4)),
     "day": dict(
         name="Day", icon="", colors=("#ffb000", "#ff7800"),
         desc="Bright warm orange light at full brightness.",
         brightness=1.0,
         strip=dict(effect="Solid Color", values=dict(color1="#ff7800")),
-        keyboards=dict(effect="Solid Color", values={}, level=1.0)),
+        keyboards=dict(effect="Solid Color", values={}, level=1.0),
+        lamps=dict(values={}, level=1.0)),
     "rest": dict(
         name="Rest", icon="", colors=("#ff7800", "#5a0a12"),
         desc="The same warm orange, dimmed down to relax.",
         brightness=0.3,
         strip=dict(effect="Solid Color", values=dict(color1="#ff7800")),
-        keyboards=dict(effect="Solid Color", values={}, level=0.6)),
+        keyboards=dict(effect="Solid Color", values={}, level=0.6),
+        lamps=dict(values={}, level=1.0)),
     "gaming": dict(
         name="Gaming", icon="", colors=("#00f5d4", "#7b2ff7"),
         desc="Fastest screen sync with vivid colors, keyboards included.",
         brightness=1.0,
         strip=dict(effect=SCREEN_SYNC, values=dict(smoothing_ms=30, saturation=1.4, dark_scenes=1.8)),
-        keyboards=dict(effect=SCREEN_SYNC, values={}, level=1.0)),
+        keyboards=dict(effect=SCREEN_SYNC, values={}, level=1.0),
+        lamps=dict(values={}, level=1.0)),
     "music": dict(
         name="Music", icon="", colors=("#f72585", "#4361ee"),
         desc="Lights dance to whatever your PC plays.",
         brightness=1.0,
         strip=dict(effect="Music Bars", values={}),
-        keyboards=dict(effect="Music Pulse", values=dict(sensitivity=1.0), level=1.0)),
+        keyboards=dict(effect="Music Pulse", values=dict(sensitivity=1.0), level=1.0),
+        lamps=dict(effect="Music Pulse", values=dict(sensitivity=1.0), level=1.0)),
     "focus": dict(
         name="Focus", icon="", colors=("#e9ecef", "#4cc9f0"),
         desc="Steady soft white on all lights. Meant to stay still: easier on the eyes.",
         brightness=0.25,
         strip=dict(effect="Solid Color", values=dict(color1="#fff1e0")),
-        keyboards=dict(effect="Solid Color", values={}, level=1.0)),
+        keyboards=dict(effect="Solid Color", values={}, level=1.0),
+        lamps=dict(values={}, level=1.0)),
 }
 
-DATA_KEYS = ("brightness", "strip", "keyboards")
+DATA_KEYS = ("brightness", "strip", "keyboards", "lamps")
 
 # ---- the simple "Adjust this mode" controls --------------------------------------------------
 _BRIGHT = Param("brightness", "Brightness", "float", 1.0, 0.05, 1.0, 0.01,
@@ -63,6 +71,9 @@ _BRIGHT = Param("brightness", "Brightness", "float", 1.0, 0.05, 1.0, 0.01,
                      "(The slider at the top dims everything at once, whatever mode is on.)")
 _KB = Param("keyboards.level", "Keyboard brightness", "float", 1.0, 0.0, 1.0, 0.05,
             help="How bright the keyboards are in this mode, compared with the strip. 0 = keyboards off.")
+_LAMP = Param("lamps.level", "Lamp brightness", "float", 1.0, 0.0, 1.0, 0.05,
+              help="How bright your lamps (bulbs, floor lamps and light bars around the room) are in this mode, compared "
+                   "with the strip. 0 = lamps off.")
 _SMOOTH = Param("strip.values.smoothing_ms", "Smoothness (ms)", "int", 120, 0, 600, 10,
                 help="How quickly the lights follow the picture.\nLow (20-60) = instant, best for games. "
                      "Around 100-150 = smooth, best for movies. High = slow, dreamy fades.")
@@ -79,13 +90,20 @@ _SENS = Param("keyboards.values.sensitivity", "Keyboard sensitivity", "float", 1
               help="How strongly the keyboards pulse with the music. Raise it if your music is quiet.")
 
 ADJUST: dict[str, list[Param]] = {
-    "cinema": [_BRIGHT, _SMOOTH, _SAT, _DARK, _KB],
-    "gaming": [_BRIGHT, _SMOOTH, _SAT, _DARK, _KB],
-    "day": [_BRIGHT, _COLOR, _KB],
-    "rest": [_BRIGHT, _COLOR, _KB],
-    "focus": [_BRIGHT, _COLOR, _KB],
-    "music": [_BRIGHT, _GLOW, _SENS, _KB],
+    "cinema": [_BRIGHT, _SMOOTH, _SAT, _DARK, _KB, _LAMP],
+    "gaming": [_BRIGHT, _SMOOTH, _SAT, _DARK, _KB, _LAMP],
+    "day": [_BRIGHT, _COLOR, _KB, _LAMP],
+    "rest": [_BRIGHT, _COLOR, _KB, _LAMP],
+    "focus": [_BRIGHT, _COLOR, _KB, _LAMP],
+    "music": [_BRIGHT, _GLOW, _SENS, _KB, _LAMP],
 }
+
+
+def adjustable(engine, mid: str) -> list[Param]:
+    """The controls of a mode that do something with the lights that are connected."""
+    kinds = {d.info.kind for d in engine.devices}
+    useless = {p for kind, p in (("Keyboard", "keyboards."), ("Lamp", "lamps.")) if kinds and kind not in kinds}
+    return [p for p in ADJUST[mid] if not p.key.startswith(tuple(useless))] if useless else ADJUST[mid]
 
 
 # ---- helpers -----------------------------------------------------------------------------------
@@ -134,12 +152,20 @@ def _store(cfg: dict, mid: str, mode: dict) -> None:
 
 def part_for(mode: dict, kind: str) -> tuple[str, dict, float]:
     """(effect, values, level) a device of this kind gets from the mode."""
-    strip, kb = mode["strip"], mode["keyboards"]
-    if kind == "Keyboard":
-        vals = dict(strip.get("values", {})) if kb["effect"] == strip["effect"] else {}
-        vals.update(kb.get("values", {}))
-        return kb["effect"], vals, float(kb.get("level", 1.0))
-    return strip["effect"], dict(strip.get("values", {})), 1.0
+    strip = mode["strip"]
+    part = {"Keyboard": mode["keyboards"], "Lamp": mode["lamps"]}.get(kind)
+    if part is None:
+        return strip["effect"], dict(strip.get("values", {})), 1.0
+    effect = part.get("effect") or strip["effect"]
+    vals = dict(strip.get("values", {})) if effect == strip["effect"] else {}
+    vals.update(part.get("values", {}))
+    return effect, vals, float(part.get("level", 1.0))
+
+
+def part_name(mode: dict, kind: str) -> str:
+    """Where a setting of this kind's effect is kept: in its own part if it shows another effect than the strip."""
+    part = {"Keyboard": "keyboards", "Lamp": "lamps"}.get(kind)
+    return part if part and (mode[part].get("effect") or mode["strip"]["effect"]) != mode["strip"]["effect"] else "strip"
 
 
 def apply_mode(engine, mid: str, keys: list[str] | None = None, fresh: bool = False,
@@ -187,20 +213,24 @@ def snapshot_into(engine, mid: str, keys: list[str] | None = None) -> None:
     """Save what the given devices (default: all) currently show as this mode."""
     keys = keys or engine.keys()
     devs = [engine.device(k) for k in keys if engine.device(k)]
-    strip = next((d for d in devs if d.info.kind != "Keyboard"), None)
+    strip = next((d for d in devs if d.info.kind not in ("Keyboard", "Lamp")), None)
     kb = next((d for d in devs if d.info.kind == "Keyboard"), None)
+    lamp = next((d for d in devs if d.info.kind == "Lamp"), None)
+    if not strip:                                  # no strip: the first lamp or keyboard sets the tone
+        strip, lamp = lamp, None
     m = get_mode(engine.cfg, mid)
     if strip:
         a = engine.assignment(strip.info.key)
         m["brightness"] = float(a["brightness"])
         m["strip"] = dict(effect=a["effect"], values=_clean(engine.device_effect(strip.info.key).v))
-    if kb:
-        a = engine.assignment(kb.info.key)
-        base = float(m["brightness"]) or 1.0
+    base = float(m["brightness"]) or 1.0
+    for d, part in ((kb, "keyboards"), (lamp, "lamps")):
+        if d is None:
+            continue
+        a = engine.assignment(d.info.key)
         same = a["effect"] == m["strip"]["effect"]
-        level = 0.0 if not engine.device_enabled(kb.info.key) else min(1.0, float(a["brightness"]) / base)
-        m["keyboards"] = dict(effect=a["effect"], values={} if same else _clean(engine.device_effect(kb.info.key).v),
-                              level=level)
+        level = 0.0 if not engine.device_enabled(d.info.key) else min(1.0, float(a["brightness"]) / base)
+        m[part] = dict(effect=a["effect"], values={} if same else _clean(engine.device_effect(d.info.key).v), level=level)
     _store(engine.cfg, mid, m)
     apply_mode(engine, mid, [*keys, *devices_in(engine, mid)], power_on=False)   # others in this mode follow too
 

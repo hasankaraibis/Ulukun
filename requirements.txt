@@ -5,3 +5,4 @@ hidapi==0.16.0
 dxcam==0.3.0
 opencv-python-headless==5.1.0.95
 PyAudioWPatch==0.2.12.9
+bleak==3.1.0

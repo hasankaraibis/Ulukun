@@ -23,8 +23,12 @@ EFFECTS = ["Screen Sync", "Solid Color", "Calm Breath", "Two-Color Fade", "Color
            "Color Push", "Fill Up", "First Light", "Night Sky", "Rain", "Thunderstorm", "Music Bars", "Loudness Meter",
            "Music Pulse", "Off"]
 
+PLACES = ["Around the screen", "Behind the screen", "Left of the screen", "Right of the screen", "Above the screen",
+          "Below the screen", "Somewhere in the room"]
+
 INSTRUCTIONS = """\
-Ulukun controls the LED strip behind the user's monitor and their RGB keyboards. Changes are visible in the room at \
+Ulukun controls the user's lights: the LED strip behind the monitor, RGB keyboards, and the lamps they added (Philips Hue \
+and many others). Changes are visible in the room at \
 once, so just do what was asked and say it briefly. For a relative wish ("dimmer", "faster") read get_lights first. \
 Setting names differ per effect; list_options about that mode or effect explains them with their ranges. \
 Changing a setting while a mode is on saves it in that mode. You can't see the lights: ask the user how it looks."""
@@ -43,11 +47,12 @@ def _num(lo: float, hi: float, text: str = "") -> dict:
 
 
 def _side(where: str) -> dict:
-    return {"type": "integer", "minimum": 0, "maximum": 200, "description": f"LEDs on the {where}"}
+    return {"type": "integer", "minimum": 0, "maximum": 400, "description": f"LEDs on the {where}"}
 
 
 _DEVICES = {"type": "array", "items": {"type": "string"},
-            "description": "Only these lights: \"strip\", \"keyboards\", or a name or id from get_lights. Leave out for all."}
+            "description": "Only these lights: \"strip\", \"keyboards\", \"lamps\", or a name or id from get_lights. Leave out "
+                           "for all."}
 
 TOOLS = [
     _tool("get_lights", "Show the lights",
@@ -65,7 +70,8 @@ TOOLS = [
            "mode": {"type": "string", "enum": MODES},
            "effect": {"type": "string", "enum": EFFECTS},
            "settings": {"type": "object", "description": "Settings of the mode or effect (the new one, or else what is "
-                        "showing). own_brightness (5-100) works for all of them, keyboard_brightness (0-100) for modes."},
+                        "showing). own_brightness (5-100) works for all of them, keyboard_brightness and lamp_brightness (0-100) for "
+                        "modes."},
            "devices": _DEVICES}),
     _tool("save_mode", "Save or reset a mode",
           "save_current: the mode becomes what the lights show now. reset: back to how the mode came with Ulukun.",
@@ -101,8 +107,26 @@ TOOLS = [
                      "description": "Corner of the first LED, seen from the front."},
            "direction": {"type": "string", "enum": ["Clockwise", "Counterclockwise"]},
            "done": {"type": "boolean", "description": "The user confirmed it: save and end the test picture."}}),
-    _tool("rescan_devices", "Search for lights again",
+    _tool("rescan_devices", "Connect everything again",
           "After plugging something in, or after closing another lighting app."),
+    _tool("find_lights", "Search for new lights",
+          "Looks for lights that could be added: Philips Hue, WLED, LIFX, Govee and others in the home network, Bluetooth lights, "
+          "OpenRGB, Home Assistant. Takes 10 seconds and changes nothing.", reads=True),
+    _tool("add_light", "Add a light",
+          "Starts using a light from find_lights. Only for lights the user says are theirs. Its answer says what comes next, e.g. "
+          "pressing a button on the Hue Bridge, or choosing from the lamps behind it.",
+          {"id": {"type": "string", "description": "From find_lights."},
+           "lights": {"type": "array", "items": {"type": "string"}, "description": "Which lamps behind a bridge, by the ids it listed."},
+           "place": {"type": "string", "enum": PLACES, "description": "Where it stands, seen from the front of the monitor."}}, ("id",)),
+    _tool("place_light", "Place, blink, rename or remove a light",
+          "Says where an added light stands, so it copies the right part of the picture in Cinema and Gaming.",
+          {"device": {"type": "string", "description": "Name or id from get_lights."},
+           "place": {"type": "string", "enum": PLACES},
+           "runs": {"type": "string", "enum": ["Bottom to top", "Top to bottom", "Left to right", "Right to left"],
+                    "description": "For lights with several colors in a row: from the first color to the last."},
+           "blink": {"type": "boolean", "description": "Flash it for a few seconds, so the user can tell which one it is."},
+           "name": {"type": "string", "description": "A new name."},
+           "remove": {"type": "boolean", "description": "Stop using it. Only if the user asked for that."}}, ("device",)),
 ]
 
 

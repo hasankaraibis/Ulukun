@@ -38,7 +38,7 @@ def label(text: str, kind: str = "") -> QLabel:
     lb = QLabel(text)
     if kind:
         lb.setObjectName(kind)
-    lb.setWordWrap(kind in ("muted", ""))
+    lb.setWordWrap(kind in ("muted", ""))                        # "plain" = like "", on one line
     return lb
 
 
@@ -407,7 +407,7 @@ class EffectTile(QAbstractButton):
         p.drawText(QRectF(8, 56, r.width() - 14, 30), Qt.AlignLeft | Qt.AlignVCenter, self.title)
 
 
-class _HScroll(QScrollArea):
+class HScroll(QScrollArea):
     def wheelEvent(self, e):          # mouse wheel scrolls sideways
         bar = self.horizontalScrollBar()
         bar.setValue(bar.value() - e.angleDelta().y())
@@ -427,7 +427,7 @@ class Carousel(QWidget):
             b.setFixedSize(30, 92)
             b.setCursor(Qt.PointingHandCursor)
             b.setStyleSheet("font-size:18pt; padding:0;")
-        self.area = _HScroll()
+        self.area = HScroll()
         self.area.setWidgetResizable(True)
         self.area.setFixedHeight(104)
         self.area.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
