@@ -497,6 +497,58 @@ def test_pixels_are_read_like_the_screen_shows_them():
                 assert np.array_equal(got, shown[y * 180 + 90, x * 240 + 120]), (angle, y, x)
 
 
+def test_capture_never_runs_twice():
+    """Auto Cinema turning capture off and on quickly once started a second screen reader before the first one had
+    let go: they shared dxcam's single reader and the app crashed. Now one waits for the other."""
+    import random
+    import threading
+    import time
+    from ulukun.worker import OneAtATime
+    busy, worst, started = [0], [0], [0]
+    lock = threading.Lock()
+
+    def body(halt):
+        with lock:
+            busy[0] += 1
+            started[0] += 1
+            worst[0] = max(worst[0], busy[0])
+        time.sleep(random.uniform(0, 0.02))           # opening the screen takes a moment
+        while not halt.is_set():
+            halt.wait(0.005)
+        time.sleep(random.uniform(0, 0.02))           # ... and so does closing it
+        with lock:
+            busy[0] -= 1
+
+    w = OneAtATime("test", body)
+    for _ in range(300):
+        w.acquire()
+        time.sleep(random.uniform(0, 0.004))
+        w.release()
+        time.sleep(random.uniform(0, 0.002))
+    w.acquire()
+    deadline = time.time() + 5
+    while busy[0] != 1 and time.time() < deadline:
+        time.sleep(0.01)
+    assert worst[0] == 1, f"{worst[0]} capture threads ran at the same time"
+    assert w.running and busy[0] == 1, "capture should be on after the last acquire"
+    waiting = sum(t.name == "test" for t in threading.enumerate())
+    assert waiting <= 2, f"{waiting} threads piled up"
+    w.release()
+    w.join(5)
+    assert not w.running and busy[0] == 0
+
+    # a capture that fails stops by itself, and the next acquire tries again
+    tries = []
+    w2 = OneAtATime("test2", lambda halt: tries.append(1))
+    w2.acquire()
+    w2.join(5)
+    assert not w2.running
+    w2.release()
+    w2.acquire()
+    w2.join(5)
+    assert len(tries) == 2, tries
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in list(globals().items()):

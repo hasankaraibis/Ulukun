@@ -149,7 +149,10 @@ def search(families, found, seconds: float = 6.0, stop=None) -> None:
     plans = []                                                   # (socket, [(data, address, port)])
     services = [m.SERVICE for m in families if getattr(m, "SERVICE", "")]
     probes = [p for m in families for p in (m.probes() if hasattr(m, "probes") else [])]
-    for own in my_addresses():
+    mine = my_addresses()
+    if not [a for a in mine if not a.startswith("169.254.")]:           # 169.254: Windows' "no network" address
+        raise OSError("This PC isn't connected to a network (Wi-Fi or cable), so Wi-Fi lights can't be found.")
+    for own in mine:
         todo = [(question(s), *MDNS) for s in services] + [(p.data, p.address, p.port) for p in probes if not p.bind]
         try:
             plans.append((udp(own), todo))

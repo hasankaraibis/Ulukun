@@ -56,6 +56,8 @@ class FakeFinder:
 
 
 add_light.Finder = FakeFinder
+RADIO = ["on"]                                   # this PC's Bluetooth, as the tests want it (never the real one)
+bluetooth.radio_state = lambda: RADIO[0]
 
 
 def until(check, what, seconds: float = 6.0):
@@ -261,7 +263,7 @@ def test_bluetooth_lamps():
     with_lamp(hue)
     w, eng, dlg = opened(bt("Hue Play", "pair", language="hue"), problems=["Bluetooth is switched off on this PC."])
     try:
-        assert "switched off" in dlg.search_text.text()
+        assert "switched off" in dlg.problem_text.text() and dlg.problem_text.isVisibleTo(dlg)
         hue.in_range = False
         dlg.hits["bt:Hue Play"][2].click()
         assert not hue.written and hue.paired is None, "connects before the user says so"
@@ -279,6 +281,59 @@ def test_bluetooth_lamps():
     finally:
         finish(w, eng)
     assert hue.last() == "0101010201fe04048a759c69" and "before" not in eng.cfg["lights"][0], hue.last()
+
+
+def test_bluetooth_switched_off():
+    """A friend's Hue lamps didn't show up: his PC's Bluetooth was off, and the only hint was a grey line at the end."""
+    opened_settings = []
+    real_startfile, real_look = add_light.os.startfile, add_light.RADIO_LOOK
+    add_light.os.startfile = opened_settings.append
+    add_light.RADIO_LOOK = 0.05
+    RADIO[0] = "off"
+    w, eng, dlg = opened(problems=["Bluetooth is switched off on this PC."])
+    try:
+        until(lambda: dlg.bt_banner.isVisibleTo(dlg), "no notice that Bluetooth is off")
+        assert "Bluetooth is off" in dlg.bt_text.text()
+        until(lambda: "No lights found" in dlg.search_text.text(), lambda: dlg.search_text.text())
+        assert not dlg.problem_text.isVisibleTo(dlg), "says it twice"
+        button(dlg, "Open Bluetooth settings").click()
+        assert opened_settings == [bluetooth.SETTINGS_URL], opened_settings
+        first = dlg.finder
+        RADIO[0] = "on"                                          # switched on in Windows' settings
+        until(lambda: not dlg.bt_banner.isVisibleTo(dlg), "the notice stays after Bluetooth was switched on")
+        assert dlg.finder is not first, "didn't search again by itself"
+
+        RADIO[0] = "off"                                         # the Connect step says it too, before Connect
+        FakeFinder.hits = [bt("Hue Play", "pair", language="hue")]
+        dlg.search()
+        until(lambda: "bt:Hue Play" in dlg.hits, "the lamp wasn't listed")
+        dlg.hits["bt:Hue Play"][2].click()
+        until(lambda: "switched off" in dlg.status.text(), lambda: dlg.status.text())
+        assert button(dlg, "Open Bluetooth settings")
+        RADIO[0] = "on"
+        until(lambda: "Bluetooth is on now" in dlg.status.text(), lambda: dlg.status.text())
+
+        RADIO[0] = "missing"                                     # no Bluetooth at all: no searching again and again
+        dlg._to_search()
+        dlg.search()
+        until(lambda: "no Bluetooth" in dlg.bt_text.text() and dlg.bt_banner.isVisibleTo(dlg), lambda: dlg.bt_text.text())
+    finally:
+        add_light.os.startfile, add_light.RADIO_LOOK = real_startfile, real_look
+        RADIO[0] = "on"
+        finish(w, eng)
+
+
+def test_no_network_is_said():
+    real = net.my_addresses
+    net.my_addresses = lambda: ["169.254.10.20"]                 # Windows' address when there is no network
+    try:
+        net.search([], lambda f: None, 0.1)
+    except OSError as e:
+        assert "isn't connected to a network" in str(e), e
+    else:
+        raise AssertionError("searched a network the PC isn't in, without saying so")
+    finally:
+        net.my_addresses = real
 
 
 def test_unknown_bluetooth_light_is_tried_out():

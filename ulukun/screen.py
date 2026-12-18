@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import ctypes
+import logging
 import re
 import threading
 import time
@@ -24,6 +25,10 @@ from dataclasses import dataclass
 import numpy as np
 
 from .colors import SRGB_TO_LINEAR
+from .watchdog import dog
+from .worker import OneAtATime
+
+log = logging.getLogger("ulukun.screen")
 
 TARGET_ROWS = 120  # downscaled analysis height (1080p -> 120x213)
 LUMA = np.array([0.2126, 0.7152, 0.0722], np.float32)
@@ -75,7 +80,6 @@ class ScreenSampler:
         self.auto_crop = True
         self.bar_threshold = 18       # 0..255: pixels darker than this count as "black bar"
         self.manual_crop: Crop | None = None
-        self.running = False
         self.error: str | None = None
         self.frame_id = 0
         self.capture_fps = 0.0
@@ -92,33 +96,25 @@ class ScreenSampler:
         self.on_frame = None                  # called after every new picture
         self._box_cache: dict[int, tuple] = {}
         self._lock = threading.Lock()
-        self._thread: threading.Thread | None = None
-        self._users = 0
+        self._worker = OneAtATime("screen", self._loop)
 
-    # -- lifecycle: capture only runs while Screen Sync uses it ---------
+    # -- lifecycle: capture only runs while Screen Sync uses it (never two threads at once, see worker.py)
+    @property
+    def running(self) -> bool:
+        return self._worker.running
+
     def acquire(self) -> None:
-        self._users += 1
-        if not self.running:
-            self.running = True
-            self._thread = threading.Thread(target=self._loop, name="screen", daemon=True)
-            self._thread.start()
+        self._worker.acquire()
 
     def release(self) -> None:
-        self._users = max(0, self._users - 1)
-        if self._users == 0:
-            self.running = False
+        self._worker.release()
 
     def restart(self) -> None:
-        if self.running:
-            self.running = False
-            if self._thread:
-                self._thread.join(2)
-            self.running = True
-            self._thread = threading.Thread(target=self._loop, name="screen", daemon=True)
-            self._thread.start()
+        self._worker.restart()
 
     # -- capture thread -----------------------------------------------------
-    def _loop(self) -> None:
+    def _loop(self, halt: threading.Event) -> None:
+        began = time.perf_counter()
         try:
             import dxcam
             cam = dxcam.create(device_idx=self.device_idx, output_idx=self.output_idx, output_color="RGB")
@@ -127,32 +123,45 @@ class ScreenSampler:
             cam._processor = PixelPicker()
         except Exception as e:
             self.error = f"Screen capture failed: {e}"
-            self.running = False
+            log.warning("Screen capture couldn't start on screen %d/%d: %s", self.device_idx, self.output_idx, e)
             return
         self.error = None
-        frames, t_count = 0, time.perf_counter()
+        log.info("Screen capture started: screen %d/%d, %dx%d, ready in %.0f ms", self.device_idx, self.output_idx,
+                 cam.width, cam.height, (time.perf_counter() - began) * 1000)
+        dog.resume("screen capture")
+        frames, t_count, total, why = 0, time.perf_counter(), 0, "turned off"
         try:
-            while self.running:
+            while not halt.is_set():
                 t0 = time.perf_counter()
+                dog.beat("screen capture")
                 frame = cam.grab_view()
+                took = time.perf_counter() - t0
+                if took > 0.5:
+                    log.warning("Reading the screen took %.1f s (Windows was busy, or the screen changed mode)", took)
                 if frame is not None:  # None = screen unchanged since last grab
                     self._process(frame)
                     frames += 1
+                    total += 1
                 now = time.perf_counter()
                 if now - t_count >= 1.0:
                     self.capture_fps, frames, t_count = frames / (now - t_count), 0, now
                 sleep = 1.0 / self.fps - (time.perf_counter() - t0)
                 if sleep > 0:
-                    time.sleep(sleep)
+                    halt.wait(sleep)
         except Exception as e:
             self.error = f"Screen capture error: {e}"
+            why = f"error: {e}"
+            log.warning("Screen capture stopped by an error: %s", e)
         finally:
+            dog.pause("screen capture")
+            t0 = time.perf_counter()
             try:
                 cam.release()
                 del cam
-            except Exception:
-                pass
-            self.running = False
+            except Exception as e:
+                log.warning("Closing the screen reader failed: %s", e)
+            log.info("Screen capture stopped (%s) after %.1f s, %d new pictures; closed in %.0f ms", why,
+                     t0 - began, total, (time.perf_counter() - t0) * 1000)
 
     def _process(self, frame: np.ndarray) -> None:
         step = max(1, frame.shape[0] // TARGET_ROWS)

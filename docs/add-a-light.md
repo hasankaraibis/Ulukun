@@ -48,8 +48,12 @@ Click **Connect**, then hold the power button of your panels for 5 to 7 seconds,
 ## Bluetooth lights
 **Before you start:**
 - Switch on Bluetooth in Windows: Settings → Bluetooth & devices. You don't need to pair the light there.
+  If it's off, Ulukun says so at the top of the window. Click **Open Bluetooth settings**, switch it on, and Ulukun
+  searches again by itself.
 - Close the light's app on your phone. Most of these lights talk to only one app at a time.
 - Put the light in the same room as your PC.
+
+![Ulukun says when Bluetooth is off](manual-bluetooth-off.png)
 
 ![Lights found over Bluetooth](manual-bluetooth.png)
 
@@ -95,6 +99,7 @@ it stands. Click **⋯** to rename it, let it blink or remove it.
 | The light isn't in the list | Check that it is switched on, then click **Search again** |
 | A Wi-Fi light isn't found | Check that the PC and the light are in the same network. Guest Wi-Fi often keeps devices apart. |
 | Govee or Yeelight isn't found | Switch on **LAN Control** in its app. Some models don't have it. |
+| No Bluetooth light is found at all | Check that Bluetooth is on in Windows. Ulukun shows a notice with a button when it's off. |
 | A Bluetooth light isn't found | Close its app on your phone, or switch off the phone's Bluetooth for a moment. Move the light closer. |
 | A Hue lamp doesn't connect over Bluetooth | Make it discoverable in the Hue app again, then click **Connect** soon after |
 | "The button wasn't pressed within a minute" | Click **Back**, then **Connect**, and press the button again |

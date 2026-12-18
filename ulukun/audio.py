@@ -1,9 +1,15 @@
 """System audio (WASAPI loopback) analysis for audio-reactive effects."""
 from __future__ import annotations
 
+import logging
 import threading
+import time
 
 import numpy as np
+
+from .worker import OneAtATime
+
+log = logging.getLogger("ulukun.audio")
 
 BANDS = 24
 
@@ -15,25 +21,18 @@ class AudioAnalyzer:
         self.bass = self.mid = self.treble = 0.0
         self.beat = 0.0                             # 1 on a bass hit, decays
         self.error: str | None = None
-        self._users = 0
-        self._running = False
         self._peak = np.full(BANDS, 1e-3, np.float32)
         self._bass_avg = 0.0
-        self._thread: threading.Thread | None = None
+        self._worker = OneAtATime("audio", self._loop)
 
+    # one capture thread at a time, see worker.py
     def acquire(self) -> None:
-        self._users += 1
-        if not self._running:
-            self._running = True
-            self._thread = threading.Thread(target=self._loop, name="audio", daemon=True)
-            self._thread.start()
+        self._worker.acquire()
 
     def release(self) -> None:
-        self._users = max(0, self._users - 1)
-        if self._users == 0:
-            self._running = False
+        self._worker.release()
 
-    def _loop(self) -> None:
+    def _loop(self, halt: threading.Event) -> None:
         try:
             import pyaudiowpatch as pyaudio
             pa = pyaudio.PyAudio()
@@ -45,15 +44,21 @@ class AudioAnalyzer:
                              input_device_index=dev["index"], frames_per_buffer=chunk)
         except Exception as e:
             self.error = f"Audio capture failed: {e}"
-            self._running = False
+            log.warning("Sound capture couldn't start: %s", e)
+            try:
+                pa.terminate()
+            except Exception:
+                pass
             return
         self.error = None
+        began = time.perf_counter()
+        log.info("Sound capture started: %s, %d Hz", dev.get("name", "?"), rate)
         freqs = np.fft.rfftfreq(chunk, 1 / rate)
         edges = np.geomspace(40, min(16000, rate / 2 - 1), BANDS + 1)
         idx = [np.where((freqs >= edges[i]) & (freqs < edges[i + 1]))[0] for i in range(BANDS)]
         win = np.hanning(chunk).astype(np.float32)
         try:
-            while self._running:
+            while not halt.is_set():
                 try:
                     data = stream.read(chunk, exception_on_overflow=False)
                 except OSError:
@@ -79,8 +84,11 @@ class AudioAnalyzer:
                     self.beat *= 0.85
                 self._bass_avg = self._bass_avg * 0.95 + self.bass * 0.05
         finally:
-            stream.stop_stream()
-            stream.close()
-            pa.terminate()
+            for close in (stream.stop_stream, stream.close, pa.terminate):
+                try:
+                    close()
+                except Exception:
+                    pass
+            log.info("Sound capture stopped after %.1f s", time.perf_counter() - began)
             self.bands[:] = 0
             self.level = self.bass = self.mid = self.treble = self.beat = 0.0

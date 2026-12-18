@@ -95,6 +95,8 @@ def manual_pictures(w, eng, shot) -> None:
         return next(b for b in parent.findChildren(QPushButton) if b.text() == text and b.isVisibleTo(parent))
 
     add_light.AddLight._wait_for_button = lambda *a: None
+    radio = ["on"]                                               # never this PC's own Bluetooth
+    add_light.bluetooth.radio_state = lambda: radio[0]
     w.set_view("Basic")
     w.apply_mode("cinema")
     shot("manual-open")
@@ -135,6 +137,19 @@ def manual_pictures(w, eng, shot) -> None:
     shot("manual-bluetooth", d)
     d.show_step(found("bluetooth", "Hue Play", "Bluetooth", step="pair"))
     shot("manual-pair", d)
+    d.hits = {}
+    d._empty(d.rows)
+    d.rows.addStretch(1)
+    d.finder.hits, d.finder.problems = [], ["Bluetooth is switched off on this PC."]
+    radio[0] = "off"
+    d.show_search()
+    d._radio_answer("off")
+    d._searching = True
+    d._tick()
+    shot("manual-bluetooth-off", d)
+    radio[0] = "on"
+    d._radio_answer("on")
+    d.finder.problems = []
     d.resize(680, 620)
     d.show_manual()
     shot("manual-not-found", d)

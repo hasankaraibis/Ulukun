@@ -408,6 +408,85 @@ def test_schedule_mode_can_change_while_it_is_active():
     check(bad)
 
 
+def test_auto_cinema_ignores_quick_flicks():
+    """Going in and out of fullscreen quickly used to start and stop screen capture every second. Now Cinema waits
+    until the video has been fullscreen for a moment, and the previous setup until it has been gone for a moment."""
+    from ulukun import automation
+    w, eng = window()
+    bad = []
+    w.apply_mode("focus")
+    eng.cfg["automation"].update(auto_cinema=True, video_apps=["msedge.exe"])
+    au, clock, front = w.automation, [1000.0], [("msedge.exe", True)]
+    real_front, real_clock = automation.front_window, automation.time.monotonic
+    automation.front_window = lambda primary: front[0]
+    automation.time.monotonic = lambda: clock[0]
+    try:
+        def tick(seconds=1.0):
+            clock[0] += seconds
+            au._tick()
+        tick()
+        if modes.common_mode(eng) == "cinema":
+            bad.append("Cinema started the moment the video went fullscreen")
+        front[0] = ("msedge.exe", False)                      # a flick out of fullscreen
+        tick()
+        front[0] = ("msedge.exe", True)
+        tick(); tick(); tick()
+        if modes.common_mode(eng) != "cinema":
+            bad.append(f"after 2 s of fullscreen the lights are in {modes.common_mode(eng)}, not Cinema")
+        front[0] = ("msedge.exe", False)                      # out for a second and back: Cinema stays
+        tick()
+        front[0] = ("msedge.exe", True)
+        tick()
+        if modes.common_mode(eng) != "cinema":
+            bad.append("a one-second flick out of fullscreen ended Cinema")
+        front[0] = ("explorer.exe", False)
+        for _ in range(4):
+            tick()
+        if modes.common_mode(eng) != "focus":
+            bad.append(f"after leaving fullscreen the lights stay in {modes.common_mode(eng)} instead of Focus")
+    finally:
+        automation.front_window, automation.time.monotonic = real_front, real_clock
+    done(w)
+    check(bad)
+
+
+def test_freezes_are_written_to_the_log():
+    import logging
+    import threading
+    import time
+    from ulukun.watchdog import Watchdog
+    lines = []
+
+    class Grab(logging.Handler):
+        def emit(self, record):
+            lines.append(record.getMessage())
+    h = Grab()
+    logging.getLogger("ulukun.watchdog").addHandler(h)
+    try:
+        dog = Watchdog(limit=3.0)
+        other = threading.Thread(target=time.sleep, args=(0.5,), name="engine")
+        other.start()                                         # a thread whose place gets written down
+        dog.beat("window")
+        t = dog._beats["window"]
+        dog.check(t + 1)
+        dog.check(t + 3.5)                                    # stuck
+        dog.check(t + 4.5)                                    # still stuck: written once only
+        dog.beat("window")
+        dog._beats["window"] = t + 7.0
+        dog.check(t + 7.2)                                    # answers again
+        dog.pause("window")                                   # resting on purpose: no alarm
+        dog.check(t + 100)
+    finally:
+        logging.getLogger("ulukun.watchdog").removeHandler(h)
+    bad = []
+    freezes = [x for x in lines if x.startswith("FREEZE")]
+    if len(freezes) != 1 or "window" not in freezes[0] or "thread engine" not in freezes[0]:
+        bad.append(f"expected one FREEZE line naming the window, with the threads: {lines}")
+    if not any("answers again after being stuck for 7.0 s" in x for x in lines):
+        bad.append(f"the recovery wasn't written: {lines}")
+    check(bad)
+
+
 def test_window_follows_devices_after_waking_up():
     w, eng = window()
     bad = []

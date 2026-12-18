@@ -22,6 +22,7 @@ from .devices.place import AROUND, CORNERS, DIRECTIONS, MAX_PER_SIDE, PLACES, RU
 from .devices.serial_strip import SerialStrip
 from .effects import BY_NAME, SCREENS, SHARED_CAPTURE, Effect, Geo, Param
 from .screen import ScreenSampler
+from .watchdog import dog
 
 SCREEN_SYNC = "Screen Sync"
 DEFAULT_TUNING = {"gamma": 1.0, "r": 1.0, "g": 1.0, "b": 1.0, "brightness": 1.0, "warmth": 0.0}
@@ -404,11 +405,13 @@ class Engine:
     # --------------------------------------------------------------- loop --
     def start(self) -> None:
         self._running = True
+        dog.resume("light loop")
         self._thread = threading.Thread(target=self._loop, name="engine", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
         self._running = False
+        dog.pause("light loop")
         if self._thread:
             self._thread.join(2)
         self._sync_sources(set())
@@ -435,6 +438,7 @@ class Engine:
         t0 = last = time.perf_counter()
         frames, t_count, woken = 0, t0, False
         while self._running:
+            dog.beat("light loop")
             self._wake.clear()
             self.screen.fps = min(60, self.cfg["fps"])
             now = time.perf_counter()

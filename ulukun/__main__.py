@@ -6,6 +6,7 @@ from pathlib import Path
 
 ICON = Path(__file__).resolve().parent.parent / "assets" / "ulukun.ico"
 LOG = Path.home() / ".ulukun" / "ulukun.log"
+_crash_file = None                  # kept open for faulthandler
 
 
 def setup_logging() -> None:
@@ -14,6 +15,7 @@ def setup_logging() -> None:
     h = RotatingFileHandler(LOG, maxBytes=512_000, backupCount=1, encoding="utf-8")
     h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     logging.basicConfig(level=logging.INFO, handlers=[h])
+    logging.getLogger("dxcam").setLevel(logging.WARNING)     # Ulukun writes its own clear lines about capture
 
     def hook(t, v, tb):          # errors in buttons/sliders (Qt slots) land here too
         logging.getLogger("ulukun").error("Unhandled error", exc_info=(t, v, tb))
@@ -26,6 +28,15 @@ def setup_logging() -> None:
                                          exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
     threading.excepthook = thread_hook
 
+    # a hard crash (inside Windows or a driver) skips all of the above; this writes where every thread was instead
+    global _crash_file
+    try:
+        import faulthandler
+        _crash_file = open(LOG.parent / "crash.log", "a", encoding="utf-8")
+        faulthandler.enable(_crash_file, all_threads=True)
+    except Exception:
+        pass
+
 
 def self_check() -> int:
     """"--check" (used by the build): is every part of the packaged app there? Touches no lights. 0 = fine."""
@@ -36,6 +47,7 @@ def self_check() -> int:
     for name in ("numpy", "dxcam", "dxcam.processor.cv2_processor", "hid", "serial.tools.list_ports",
                  "pyaudiowpatch", "PySide6.QtWidgets", "PySide6.QtNetwork", "ulukun.ui.window", "ulukun.ui.add_light",
                  "ulukun.control", "ulukun.claude", "ulukun.secret", "bleak.backends.winrt.client", "bleak.backends.winrt.scanner",
+                 "winrt.windows.devices.radios", "ulukun.watchdog", "ulukun.worker",
                  *(f"ulukun.devices.{f}" for f in FAMILIES)):
         try:
             importlib.import_module(name)
@@ -62,6 +74,11 @@ def self_check() -> int:
         cam.release()
     except Exception as e:
         log.warning("screen capture: %s", e)
+    try:                              # only informs: a build server has no Bluetooth
+        from .devices.bluetooth import radio_state
+        log.info("bluetooth: %s", radio_state())
+    except Exception as e:
+        log.warning("bluetooth: %s", e)
     log.info("self-check: %s", "OK" if not bad else f"{bad} problem(s)")
     return 1 if bad else 0
 
@@ -98,7 +115,15 @@ def main() -> int:
     from .engine import Engine
     from .ui import MainWindow
 
-    logging.getLogger("ulukun").info("Ulukun starting")
+    from . import __version__
+    from .watchdog import dog
+    logging.getLogger("ulukun").info("Ulukun %s starting", __version__)
+    dog.start()
+    from PySide6.QtCore import QTimer
+    heartbeat = QTimer()                     # the freeze detector notices when the window stops answering
+    heartbeat.timeout.connect(lambda: dog.beat("window"))
+    heartbeat.start(500)
+    dog.beat("window")
     engine = Engine()
     engine.scan()                # also writes the devices it finds to the log
     engine.start()
@@ -122,7 +147,9 @@ def main() -> int:
     elif engine.cfg.get("close_behavior") != "tray":
         win.showMinimized()      # in the taskbar, out of the way
     code = app.exec()
+    dog.pause("window")
     engine.stop()
+    logging.getLogger("ulukun").info("Ulukun closed")
     return code
 
 

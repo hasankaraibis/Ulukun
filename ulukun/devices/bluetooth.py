@@ -204,6 +204,30 @@ def _explain(text: str) -> str:
     return text
 
 
+SETTINGS_URL = "ms-settings:bluetooth"      # Windows' own Bluetooth page
+
+
+async def _radio_state() -> str:
+    from winrt.windows.devices.bluetooth import BluetoothAdapter
+    from winrt.windows.devices.radios import RadioState
+    adapter = await BluetoothAdapter.get_default_async()
+    if adapter is None or not adapter.is_low_energy_supported:
+        return "missing"
+    radio = await adapter.get_radio_async()
+    if radio is None:
+        return "unknown"
+    return {RadioState.ON: "on", RadioState.OFF: "off", RadioState.DISABLED: "off"}.get(radio.state, "unknown")
+
+
+def radio_state() -> str:
+    """Is this PC's Bluetooth on? "on", "off", "missing" (no Bluetooth that can talk to lamps) or "unknown".
+    Asks Windows only: no light is contacted."""
+    try:
+        return Radio.run(_radio_state(), 5)
+    except Exception:                                                                    # noqa: BLE001
+        return "unknown"
+
+
 def search(found, seconds: float, stop) -> None:
     """Listen for lights nearby. Connects to nothing."""
     seen: set[str] = set()

@@ -1,8 +1,10 @@
 """The "Add a light" window: find a light, connect it (some need a button pressed or a key), say where it stands."""
 from __future__ import annotations
 
+import os
 import queue
 import threading
+import time
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QFrame, QHBoxLayout, QLineEdit, QProgressBar, QPushButton,
@@ -43,6 +45,14 @@ TIPS = """\
 <a href="https://www.home-assistant.io">Home Assistant</a>, a free program for smart homes.<br>
 <b>PC parts, mice and other keyboards</b> work through <a href="https://openrgb.org">OpenRGB</a>: start it, open its
 <i>SDK Server</i> tab and click <i>Start Server</i>.</p>"""
+BLUETOOTH = {
+    "off": "<b>Bluetooth is off on this PC.</b> Hue lamps without a bridge and other Bluetooth lights can't be found until "
+           "it's on. Switch it on in Windows' settings: Ulukun searches again by itself as soon as it is.",
+    "missing": "<b>This PC has no Bluetooth that can reach lamps</b>, or it is switched off in Device Manager. Wi-Fi lights "
+               "and a Philips Hue Bridge work without it.",
+}
+RADIO_LOOK = 2.0               # while Bluetooth is off: how often to look whether it has been switched on
+
 MANUAL = ["Philips Hue Bridge, by its address", "WLED, by its address", "Home Assistant", "LED controller in the network (DDP, sACN, Art-Net)",
           "LED strip on a USB board (Arduino, ESP32 …)", "OpenRGB on another PC"]
 
@@ -134,6 +144,10 @@ class AddLight(QDialog):
         self._token = 0                                          # answers of jobs started before the last page change are dropped
         self.finder: Finder | None = None
         self.trial: bluetooth.Trial | None = None
+        self.bt_state = "unknown"                                # this PC's Bluetooth: on, off, missing, unknown
+        self._radio_busy = False
+        self._radio_next = 0.0
+        self._bt_step = False
         v = QVBoxLayout(self)
         v.setContentsMargins(22, 18, 22, 16)
         v.setSpacing(12)
@@ -172,16 +186,52 @@ class AddLight(QDialog):
     def _failed(self, text: str) -> None:
         self.status.setText(text)
         self.status.setStyleSheet(f"color:{theme.ERR}")
+        self.step_bt.setVisible(text.startswith("Bluetooth is switched off"))
 
     def _say(self, text: str) -> None:
         self.status.setText(text)
         self.status.setStyleSheet("")
+        self.step_bt.hide()
+
+    # ------------------------------------------------------------------------------------- Bluetooth on? --
+    def _check_radio(self) -> None:
+        """Ask Windows (in the background) whether Bluetooth is on. Contacts no light."""
+        if self._radio_busy:
+            return
+        self._radio_busy = True
+        self._radio_next = time.monotonic() + RADIO_LOOK
+
+        def work() -> None:
+            self._jobs.put((None, self._radio_answer, bluetooth.radio_state()))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _radio_answer(self, state: str) -> None:
+        self._radio_busy = False
+        was, self.bt_state = self.bt_state, state
+        self.bt_text.setText(BLUETOOTH.get(state, ""))
+        self.bt_banner.setVisible(state in BLUETOOTH)
+        if was == "off" and state == "on":
+            if self.pages.currentIndex() == 0:
+                self.search()                                    # switched on: look again by itself
+            elif self.step_bt.isVisible():
+                self._say("Bluetooth is on now. Click Connect.")
+        elif state == "off" and self.pages.currentIndex() == 1 and self._bt_step:
+            self._failed("Bluetooth is switched off on this PC. Switch it on, then click Connect.")
+
+    @staticmethod
+    def open_bluetooth_settings() -> None:
+        try:
+            os.startfile(bluetooth.SETTINGS_URL)
+        except OSError:
+            pass
 
     def _tick(self) -> None:
         while not self._jobs.empty():
             token, fn, value = self._jobs.get()
-            if token == self._token:
+            if token is None or token == self._token:            # None: answers that belong to no page
                 fn(value)
+        if self.bt_state == "off" and time.monotonic() >= self._radio_next:
+            self._check_radio()
         if self.finder and self.pages.currentIndex() == 0:
             for f in self.finder.news():
                 self._show_found(f)
@@ -248,8 +298,24 @@ class AddLight(QDialog):
         v = QVBoxLayout(page)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(10)
+        self.bt_banner = QFrame()
+        self.bt_banner.setObjectName("banner")
+        bl = QHBoxLayout(self.bt_banner)
+        bl.setContentsMargins(14, 10, 12, 10)
+        bl.setSpacing(12)
+        self.bt_text = label("", "")
+        self.bt_text.setWordWrap(True)
+        bl.addWidget(self.bt_text, 1)
+        bl.addWidget(self._button("Open Bluetooth settings", self.open_bluetooth_settings, True))
+        self.bt_banner.hide()
+        v.addWidget(self.bt_banner)
         self.search_text = label("", "muted")
         v.addWidget(self.search_text)
+        self.problem_text = label("", "")                        # what stood in the way of the search, easy to see
+        self.problem_text.setWordWrap(True)
+        self.problem_text.setStyleSheet(f"color:{theme.WARN}")
+        self.problem_text.hide()
+        v.addWidget(self.problem_text)
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
         self.bar.setTextVisible(False)
@@ -288,18 +354,23 @@ class AddLight(QDialog):
         self.show_far = False
         self.far.hide()
         self.again.setEnabled(False)
+        self.problem_text.hide()
         self._searching = True
         self.search_text.setText("Looking for lights in your home network, over Bluetooth, on USB and in OpenRGB …")
         self.finder = Finder().start()
+        self._check_radio()
 
     def _say_result(self) -> None:
         n = sum(not f.far_away for f, _r, _b in self.hits.values())
-        text = ("No lights found. Is the light switched on and, for Wi-Fi, in the same network as this PC? \"My light isn't in the "
-                "list\" below says what else some brands need." if not n else
+        text = ("No lights found. Is the light switched on and, for Wi-Fi, in the same network as this PC? A Hue lamp without a "
+                "bridge only shows up while no phone is connected to it: in the Hue app, Settings → Voice assistants → Make "
+                "discoverable. \"My light isn't in the list\" below says what else some brands need." if not n else
                 "That's all that answered. Anything missing? Click \"My light isn't in the list\".")
-        for p in dict.fromkeys(self.finder.problems):
-            text += f"\n{p}"
         self.search_text.setText(text)
+        problems = [p for p in dict.fromkeys(self.finder.problems)
+                    if not (self.bt_banner.isVisible() and p.startswith("Bluetooth is switched off"))]   # the notice says it
+        self.problem_text.setText("\n".join(problems))
+        self.problem_text.setVisible(bool(problems))
 
     def _show_found(self, f: Found) -> None:
         below = " · ".join(x for x in (family(f.type).TITLE if f.type not in ("hass", "openrgb", "bluetooth", "hue") else "", f.where, f.note) if x)
@@ -359,6 +430,9 @@ class AddLight(QDialog):
         self.status = label("", "h3")
         self.status.setWordWrap(True)
         v.addWidget(self.status)
+        self.step_bt = self._button("Open Bluetooth settings", self.open_bluetooth_settings, True)
+        self.step_bt.hide()
+        v.addWidget(self.step_bt, 0, Qt.AlignLeft)
         v.addStretch(1)
         self.pages.addWidget(page)
 
@@ -371,6 +445,7 @@ class AddLight(QDialog):
 
     def show_step(self, f: Found) -> None:
         title, text = STEPS[f.step]
+        self._bt_step = f.step in ("pair", "try")                # needs this PC's Bluetooth
         self.step_text.setText(text)
         self._say("")
         if f.step in ("bridge", "hold"):
@@ -378,6 +453,7 @@ class AddLight(QDialog):
             self._say("Waiting for the button …")
             self._wait_for_button(f, PATIENCE)
         else:
+            self._check_radio()                                  # Bluetooth off? say so before Connect is clicked
             go = self._button("Connect", lambda: None, True)
             go.clicked.connect(lambda: (go.setEnabled(False), self._say("Connecting … this can take up to half a minute."),
                                         self._connect(f, go)))

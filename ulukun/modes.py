@@ -9,6 +9,7 @@ Lamps show the same effect as the strip, with the same settings, unless their pa
 from __future__ import annotations
 
 import copy
+import logging
 
 from .effects import BY_NAME, SHARED_CAPTURE, Param
 
@@ -173,6 +174,8 @@ def apply_mode(engine, mid: str, keys: list[str] | None = None, fresh: bool = Fa
     """Put the given devices (default: all) into this mode. fresh=True restarts its effects.
     Picking a mode switches the lights on; merely changing its settings must not (power_on=False)."""
     m = get_mode(engine.cfg, mid)
+    logging.getLogger("ulukun.modes").info("Mode: %s%s", m.get("name", mid),
+                                           f" on {', '.join(keys)}" if keys is not None else "")
     with engine._lock:
         for d in engine.devices:
             if keys is not None and d.info.key not in keys:
